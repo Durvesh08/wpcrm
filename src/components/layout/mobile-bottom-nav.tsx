@@ -104,14 +104,14 @@ export function MobileBottomNav() {
               className={cn(
                 'zovaix-touch-press relative flex flex-1 flex-col items-center justify-center py-1 transition-all',
                 isActive
-                  ? 'text-[#D7FA00] font-bold'
+                  ? 'text-foreground dark:text-[#D7FA00] font-bold'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
               <div className="relative">
-                <Icon className={cn('h-5 w-5', isActive && 'stroke-[2.25] text-[#D7FA00]')} />
+                <Icon className={cn('h-5 w-5', isActive && 'stroke-[2.25] text-foreground dark:text-[#D7FA00]')} />
                 {tab.badge !== undefined && tab.badge > 0 && (
-                  <span className="bg-[#D7FA00] text-[#0D120D] absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-extrabold shadow-xs">
+                  <span className="bg-foreground text-background dark:bg-[#D7FA00] dark:text-[#0D120D] absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-extrabold shadow-xs">
                     {tab.badge > 99 ? '99+' : tab.badge}
                   </span>
                 )}

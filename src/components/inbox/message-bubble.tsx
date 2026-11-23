@@ -700,7 +700,7 @@ function MessageBubbleInner({
           isInternalNote
             ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-900 dark:text-amber-100 border border-amber-200 dark:border-amber-700/50 rounded-2xl shadow-sm'
             : isAgent
-            ? 'bg-[#D7FA00] text-[#0D120D] font-medium rounded-[20px] rounded-br-[6px] shadow-xs'
+            ? 'bg-primary text-primary-foreground font-medium rounded-[18px] rounded-br-[4px] shadow-xs'
             : 'bg-muted/90 text-foreground rounded-[20px] rounded-bl-[6px] border border-border/50'
         )}
       >

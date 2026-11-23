@@ -250,7 +250,7 @@ export function ConversationList({
               className={cn(
                 "inline-flex shrink-0 items-center rounded-full px-3 py-1 text-xs font-semibold transition-all",
                 filter === opt
-                  ? "bg-[#D7FA00] text-[#0D120D] font-bold shadow-xs scale-102"
+                  ? "bg-foreground text-background font-bold dark:bg-[#D7FA00] dark:text-[#0D120D] shadow-xs"
                   : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
               )}
             >

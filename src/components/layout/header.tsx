@@ -848,9 +848,9 @@ export function Header({ onOpenSidebar }: HeaderProps) {
                   <span
                     className={`inline-block px-1.5 py-0.2 rounded-full text-[9px] font-bold ${
                       isOwner
-                        ? 'bg-[#D7FA00] text-[#0D120D]'
+                        ? 'bg-foreground text-background dark:bg-[#D7FA00] dark:text-[#0D120D]'
                         : isAdmin
-                        ? 'bg-primary/20 text-primary'
+                        ? 'bg-muted text-foreground'
                         : 'bg-muted text-muted-foreground'
                     }`}
                   >

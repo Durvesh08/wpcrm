@@ -234,7 +234,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                         className={cn(
                           'group flex items-center gap-3 rounded-[16px] px-3 py-2.5 text-sm font-semibold transition-all duration-200',
                           isActive
-                            ? 'bg-[#D7FA00] text-[#0D120D] border border-black/10 dark:border-transparent shadow-[0_4px_16px_rgba(215,250,0,0.22)] font-extrabold'
+                            ? 'bg-slate-900 text-white dark:bg-[#D7FA00] dark:text-[#0D120D] shadow-sm font-bold'
                             : 'text-muted-foreground hover:bg-card/70 hover:translate-x-1 hover:text-foreground'
                         )}
                       >
@@ -242,7 +242,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                           className={cn(
                             'flex h-8 w-8 items-center justify-center rounded-[10px] transition-all shrink-0',
                             isActive
-                              ? 'bg-[#0D120D] text-[#D7FA00] shadow-xs'
+                              ? 'bg-white/15 text-white dark:bg-[#0D120D] dark:text-[#D7FA00] shadow-xs'
                               : 'bg-card/60 border border-border/60 text-muted-foreground group-hover:text-foreground group-hover:border-border shadow-2xs'
                           )}
                         >
@@ -255,7 +255,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                             className={cn(
                               'rounded-md px-1.5 py-0.5 text-[9px] font-semibold tracking-wide',
                               isActive
-                                ? 'bg-[#0D120D]/20 text-[#0D120D]'
+                                ? 'bg-white/20 text-white dark:bg-[#0D120D]/20 dark:text-[#0D120D]'
                                 : 'border border-amber-500/40 bg-amber-500/10 text-amber-300'
                             )}
                           >
@@ -268,8 +268,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                             className={cn(
                               'flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums',
                               isActive
-                                ? 'bg-[#0D120D] text-[#D7FA00]'
-                                : 'bg-[#D7FA00] text-[#0D120D]'
+                                ? 'bg-white/20 text-white dark:bg-[#0D120D] dark:text-[#D7FA00]'
+                                : 'bg-slate-900 text-white dark:bg-[#D7FA00] dark:text-[#0D120D]'
                             )}
                           >
                             {totalUnread > 99 ? '99+' : totalUnread}
@@ -281,8 +281,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                             className={cn(
                               'flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold tabular-nums',
                               isActive
-                                ? 'bg-[#0D120D] text-[#D7FA00]'
-                                : 'bg-[#D7FA00] text-[#0D120D]'
+                                ? 'bg-white/20 text-white dark:bg-[#0D120D] dark:text-[#D7FA00]'
+                                : 'bg-slate-900 text-white dark:bg-[#D7FA00] dark:text-[#0D120D]'
                             )}
                           >
                             {unreadNotifications > 9 ? '9+' : unreadNotifications}

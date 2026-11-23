@@ -757,7 +757,7 @@ export function MessageComposer({
             gateReason="send messages"
             disabled={!text.trim() || sessionExpired || sending}
             onClick={handleSend}
-            className="h-9.5 w-9.5 shrink-0 rounded-full bg-[#D7FA00] text-[#0D120D] p-0 hover:bg-[#c6e600] disabled:opacity-40 font-bold shadow-xs transition-all active:scale-95"
+            className="h-9.5 w-9.5 shrink-0 rounded-xl bg-foreground text-background hover:opacity-90 dark:bg-[#D7FA00] dark:text-[#0D120D] dark:hover:bg-[#c6e600] disabled:opacity-40 font-bold transition-all active:scale-95 flex items-center justify-center p-0"
           >
             <Send className="h-4 w-4" />
           </GatedButton>
@@ -878,7 +878,7 @@ function MediaDraftPreview({
           disabled={busy}
           onClick={onSend}
           className={cn(
-            "h-9 w-9 shrink-0 rounded-full bg-[#D7FA00] text-[#0D120D] p-0 hover:bg-[#c6e600] disabled:opacity-40 font-bold shadow-xs transition-all active:scale-95",
+            "h-9 w-9 shrink-0 rounded-xl bg-foreground text-background hover:opacity-90 dark:bg-[#D7FA00] dark:text-[#0D120D] dark:hover:bg-[#c6e600] disabled:opacity-40 font-bold transition-all active:scale-95 flex items-center justify-center p-0",
             draft.kind === "audio" && "ml-auto",
           )}
         >

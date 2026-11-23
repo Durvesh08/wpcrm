@@ -380,7 +380,7 @@ export default function PipelinesPage() {
             gateReason="create deals"
             disabled={!selectedPipelineId || stages.length === 0}
             onClick={() => handleAddDeal()}
-            className="rounded-full bg-[#D7FA00] text-[#0D120D] hover:bg-[#c6e600] font-bold px-4 shadow-xs active:scale-95 transition-all"
+            className="rounded-xl bg-foreground text-background hover:opacity-90 dark:bg-[#D7FA00] dark:text-[#0D120D] dark:hover:bg-[#c6e600] font-semibold px-4 transition-all"
           >
             <Plus className="mr-1 h-4 w-4" />
             Add Deal

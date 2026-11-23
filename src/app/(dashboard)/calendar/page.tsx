@@ -242,12 +242,12 @@ export default function CalendarPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-primary shadow-[0_0_8px_rgba(215,250,0,0.6)]" />
-            <p className="text-primary text-xs font-mono font-bold tracking-[0.2em] uppercase">
+            <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-primary" />
+            <p className="text-muted-foreground dark:text-primary text-xs font-semibold tracking-wide">
               Team Planner & Agendas
             </p>
           </div>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-black tracking-tight text-foreground">
+          <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
             Calendar & Tasks
           </h1>
           <p className="mt-1 max-w-2xl text-xs sm:text-sm text-muted-foreground">
@@ -273,15 +273,15 @@ export default function CalendarPage() {
             <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-muted-foreground">
               Scheduled Items
             </span>
-            <div className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-primary/15 border border-primary/25 text-primary group-hover:scale-105 transition-transform shadow-xs">
-              <CalendarDays className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted dark:bg-primary/15 text-foreground dark:text-primary transition-transform">
+              <CalendarDays className="h-4.5 w-4.5" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <p className="font-mono text-3xl xl:text-4xl font-black tracking-tight text-foreground">
+            <p className="text-3xl xl:text-4xl font-bold tracking-tight text-foreground tabular-nums">
               {scheduledEvents}
             </p>
-            <span className="rounded-full bg-primary/10 border border-primary/20 px-2.5 py-0.5 text-[10px] font-mono font-bold text-primary">
+            <span className="rounded-md bg-muted dark:bg-primary/10 border border-border/60 dark:border-primary/20 px-2 py-0.5 text-xs font-medium text-muted-foreground dark:text-primary">
               Active agendas
             </span>
           </div>
@@ -420,9 +420,9 @@ export default function CalendarPage() {
                       className={cn(
                         'inline-flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-full text-[11px] sm:text-xs font-mono font-bold transition-transform group-hover:scale-105',
                         isCurrentDay
-                          ? 'bg-primary text-primary-foreground font-black shadow-[0_0_12px_rgba(215,250,0,0.5)]'
+                          ? 'bg-foreground text-background font-bold dark:bg-primary dark:text-primary-foreground'
                           : selected
-                            ? 'bg-primary/20 text-primary border border-primary/30'
+                            ? 'bg-muted text-foreground border border-border dark:bg-primary/20 dark:text-primary'
                             : 'text-foreground'
                       )}
                     >
@@ -470,7 +470,7 @@ export default function CalendarPage() {
         <aside className="space-y-4 rounded-[26px] zovaix-glass-card p-5 sm:p-6 shadow-xs">
           {/* Sidecar Header */}
           <div className="flex items-center gap-3 pb-3 border-b border-border/70">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-primary text-primary-foreground font-black text-sm shadow-[0_0_12px_rgba(215,250,0,0.35)]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-foreground text-background dark:bg-primary dark:text-primary-foreground font-bold text-sm">
               {format(selectedDay, 'd')}
             </div>
             <div className="min-w-0 flex-1">
@@ -620,7 +620,7 @@ export default function CalendarPage() {
               type="button"
               disabled={saving}
               onClick={() => void save()}
-              className="mt-2 w-full rounded-full bg-primary text-primary-foreground hover:brightness-105 font-black h-11 text-xs shadow-sm hover:shadow-[0_0_16px_rgba(215,250,0,0.35)] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="mt-2 w-full rounded-xl bg-foreground text-background hover:opacity-90 dark:bg-primary dark:text-primary-foreground dark:hover:brightness-105 font-semibold h-11 text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               {saving ? 'Saving...' : `Add ${kindLabel[kind]}`}

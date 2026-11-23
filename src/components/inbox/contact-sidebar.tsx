@@ -558,9 +558,9 @@ export function ContactSidebar({
         <div className="px-5 pb-6">
           <Tabs defaultValue="intel" className="w-full">
             <TabsList className="w-full grid grid-cols-3 h-10 rounded-full bg-muted/60 p-1">
-              <TabsTrigger value="intel" className="rounded-full text-[11px] font-bold data-[state=active]:bg-[#D7FA00] data-[state=active]:text-[#0D120D] data-[state=active]:shadow-xs transition-all">Intel</TabsTrigger>
-              <TabsTrigger value="notes" className="rounded-full text-[11px] font-bold data-[state=active]:bg-[#D7FA00] data-[state=active]:text-[#0D120D] data-[state=active]:shadow-xs transition-all">Notes</TabsTrigger>
-              <TabsTrigger value="deals" className="rounded-full text-[11px] font-bold data-[state=active]:bg-[#D7FA00] data-[state=active]:text-[#0D120D] data-[state=active]:shadow-xs transition-all">Deals</TabsTrigger>
+              <TabsTrigger value="intel" className="rounded-full text-[11px] font-semibold data-[state=active]:bg-foreground data-[state=active]:text-background dark:data-[state=active]:bg-[#D7FA00] dark:data-[state=active]:text-[#0D120D] transition-all">Intel</TabsTrigger>
+              <TabsTrigger value="notes" className="rounded-full text-[11px] font-semibold data-[state=active]:bg-foreground data-[state=active]:text-background dark:data-[state=active]:bg-[#D7FA00] dark:data-[state=active]:text-[#0D120D] transition-all">Notes</TabsTrigger>
+              <TabsTrigger value="deals" className="rounded-full text-[11px] font-semibold data-[state=active]:bg-foreground data-[state=active]:text-background dark:data-[state=active]:bg-[#D7FA00] dark:data-[state=active]:text-[#0D120D] transition-all">Deals</TabsTrigger>
             </TabsList>
 
             {/* TAB: INTELLIGENCE */}
