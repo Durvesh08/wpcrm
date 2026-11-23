@@ -148,7 +148,7 @@ function CopilotBrief({ content }: { content: string }) {
               className="border-border/60 mt-4 mb-2 flex items-center gap-2 border-t pt-3.5 first:mt-0 first:border-0 first:pt-0"
             >
               <span className="bg-primary h-2 w-2 shrink-0 rounded-full shadow-sm" />
-              <h4 className="text-xs font-bold tracking-wider text-primary uppercase">
+              <h4 className="text-xs font-semibold text-foreground">
                 {line.slice(3).replace(/\*\*/g, '')}
               </h4>
             </div>
@@ -587,7 +587,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
                   ))}
                 </div>
                 <div className="border-border/70 bg-card/35 hidden border-l p-3 md:block">
-                  <p className="text-muted-foreground px-2 text-[11px] font-medium tracking-[0.2em] uppercase">
+                  <p className="text-muted-foreground px-2 text-xs font-semibold">
                     Favorites
                   </p>
                   <div className="mt-2 space-y-1">
@@ -608,7 +608,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
                     )}
                   </div>
                   <div className="border-border/70 mt-3 border-t pt-3">
-                    <p className="text-muted-foreground px-2 text-[11px] font-medium tracking-[0.2em] uppercase">
+                    <p className="text-muted-foreground px-2 text-xs font-semibold">
                       Recent
                     </p>
                     <div className="text-muted-foreground mt-2 space-y-1 px-2 text-xs">

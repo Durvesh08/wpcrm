@@ -118,7 +118,7 @@ export function MobileBottomNav() {
               </div>
               <span className="mt-1 text-[10px] tracking-tight">{tab.label}</span>
               {isActive && (
-                <span className="bg-[#D7FA00] zovaix-pill-glow absolute -bottom-1 h-1 w-6 rounded-full" />
+                <span className="bg-primary absolute -bottom-0.5 h-1 w-4 rounded-full" />
               )}
             </Link>
           );
@@ -143,7 +143,7 @@ export function MobileBottomNav() {
           </div>
           <span className="mt-1 text-[10px] tracking-tight">More</span>
           {isMoreActive && (
-            <span className="bg-primary zovaix-pill-glow absolute -bottom-1 h-1 w-6 rounded-full" />
+            <span className="bg-primary absolute -bottom-0.5 h-1 w-4 rounded-full" />
           )}
         </button>
       </nav>

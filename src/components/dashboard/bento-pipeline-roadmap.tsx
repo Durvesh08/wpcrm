@@ -32,38 +32,38 @@ export function BentoPipelineRoadmap({ pipeline }: BentoPipelineRoadmapProps) {
 
         <Link
           href="/pipelines"
-          className="rounded-full bg-slate-900 dark:bg-card text-white hover:bg-black px-4 py-2 text-xs font-bold flex items-center gap-1.5 shadow-xs border border-slate-800 dark:border-white/10 active:scale-95 transition-all"
+          className="rounded-lg bg-foreground text-background hover:opacity-90 px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition-opacity"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Add deal</span>
         </Link>
       </div>
 
-      {/* Center: Real Horizontal Capsule Stage Bars */}
+      {/* Center: Stage Bars */}
       <div className="my-5 relative">
         {totalDeals === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border/70 p-6 text-center bg-muted/15 flex flex-col items-center justify-center">
-            <GitBranch className="h-7 w-7 text-muted-foreground/60 mb-2" />
+          <div className="rounded-xl border border-border/60 p-6 text-center bg-muted/20 flex flex-col items-center justify-center">
+            <GitBranch className="h-6 w-6 text-muted-foreground mb-2" />
             <p className="text-xs font-semibold text-foreground">No active deals in pipeline</p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
+            <p className="text-xs text-muted-foreground mt-0.5">
               Move leads through stages by creating your first deal.
             </p>
             <Link
               href="/pipelines"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-primary/15 text-primary border border-primary/25 px-3 py-1 text-xs font-bold hover:bg-primary/20 transition-all"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-primary text-primary-foreground px-3 py-1.5 text-xs font-semibold hover:opacity-95 transition-opacity"
             >
-              <Plus className="h-3 w-3" /> Create First Deal
+              <Plus className="h-3.5 w-3.5" /> Create deal
             </Link>
           </div>
         ) : (
-          <div className="space-y-3.5">
+          <div className="space-y-3">
             {realStages.map((stage) => {
               const pct = totalDeals > 0 ? Math.round((stage.dealCount / totalDeals) * 100) : 0;
-              const fillWidth = Math.max(10, pct);
+              const fillWidth = Math.max(8, pct);
 
               return (
-                <div key={stage.id} className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-foreground">
+                <div key={stage.id} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-medium text-foreground">
                     <span className="flex items-center gap-1.5">
                       <span
                         className="h-2 w-2 rounded-full shrink-0"
@@ -71,17 +71,16 @@ export function BentoPipelineRoadmap({ pipeline }: BentoPipelineRoadmapProps) {
                       />
                       <span className="truncate">{stage.name}</span>
                     </span>
-                    <span className="font-mono text-muted-foreground text-[10px]">
+                    <span className="text-muted-foreground text-xs tabular-nums">
                       {stage.dealCount} deal{stage.dealCount === 1 ? '' : 's'} ({pct}%)
                     </span>
                   </div>
-                  <div className="relative h-6 rounded-full bg-muted/40 overflow-hidden flex items-center p-0.5 border border-border/40">
+                  <div className="relative h-2 w-full rounded-full bg-muted overflow-hidden">
                     <div
-                      className="h-full rounded-full transition-all duration-700 flex items-center justify-end pr-2"
+                      className="h-full rounded-full transition-all duration-500"
                       style={{
                         width: `${fillWidth}%`,
-                        backgroundColor: stage.color ? `${stage.color}35` : '#D7FA0030',
-                        borderRight: `2px solid ${stage.color || '#D7FA00'}`,
+                        backgroundColor: stage.color || '#D7FA00',
                       }}
                     />
                   </div>

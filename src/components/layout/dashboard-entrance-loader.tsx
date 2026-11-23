@@ -46,29 +46,23 @@ export function DashboardEntranceLoader() {
 
   return (
     <div
-      className={`fixed inset-0 z-[999] flex flex-col items-center justify-center bg-[#060a0e] transition-opacity duration-700 ease-in-out ${
+      className={`fixed inset-0 z-[999] flex flex-col items-center justify-center bg-[#070B0E] transition-opacity duration-700 ease-in-out ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       aria-live="polite"
       aria-label="Loading workspace"
     >
-      {/* Ambient background glow */}
-      <div
-        className="absolute h-96 w-96 rounded-full bg-gradient-to-tr from-[#00f8e7]/15 via-[#d7fc00]/20 to-transparent blur-3xl pointer-events-none"
-        aria-hidden="true"
-      />
-
-      <div className="relative flex flex-col items-center gap-6">
-        <div className="relative w-40 sm:w-48 h-auto">
-          <ZovaixMotionLogo mode="once" className="w-full h-auto drop-shadow-2xl" />
+      <div className="relative flex flex-col items-center gap-5">
+        <div className="relative w-36 sm:w-44 h-auto">
+          <ZovaixMotionLogo mode="once" className="w-full h-auto" />
         </div>
 
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <h2 className="text-white text-base font-black tracking-[0.28em] uppercase">
+        <div className="flex flex-col items-center gap-1 text-center">
+          <h2 className="text-white text-sm font-semibold tracking-tight">
             ZOVAIX
           </h2>
-          <p className="text-white/40 text-[11px] font-medium tracking-[0.2em] uppercase">
-            AI Revenue Workspace
+          <p className="text-white/50 text-xs font-normal">
+            Loading workspace
           </p>
         </div>
       </div>

@@ -111,36 +111,34 @@ export function BentoEfficiencyWave({
   );
 
   return (
-    <div className="bento-card-dark p-5 flex flex-col justify-between min-h-[175px] relative overflow-hidden transition-all duration-300">
-      {/* Ambient subtle violet glow inspired by mobile analytics reference */}
-      <div className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-violet-500/15 blur-2xl" />
+    <div className="bento-card-dark p-5 flex flex-col justify-between min-h-[175px] relative transition-all duration-200">
       {/* Top Header: Title & Dynamic Range Selector */}
       <div className="flex items-center justify-between gap-2 z-10">
         <h4 className="text-sm font-bold text-white tracking-tight flex items-center gap-1.5">
-          <Zap className="h-3.5 w-3.5 text-[#D7FA00]" />
+          <Zap className="h-3.5 w-3.5 text-primary" />
           Efficiency
         </h4>
 
-        {/* Real Dynamic Range Filter Pill */}
+        {/* Dynamic Range Filter */}
         <div className="relative">
           <select
             value={range}
             onChange={(e) => onRangeChange(Number(e.target.value) as RangeDays)}
-            className="rounded-full bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-[10px] font-bold pl-2.5 pr-6 py-1 appearance-none border border-white/10 cursor-pointer focus:outline-none transition-colors"
+            className="rounded-lg bg-white/10 hover:bg-white/15 text-white/90 text-xs font-medium px-2 py-1 appearance-none border border-white/10 cursor-pointer focus:outline-none transition-colors"
           >
-            <option value={7} className="bg-[#111417]">7 Days ▾</option>
-            <option value={30} className="bg-[#111417]">30 Days ▾</option>
-            <option value={90} className="bg-[#111417]">90 Days ▾</option>
+            <option value={7} className="bg-[#111417]">7 days</option>
+            <option value={30} className="bg-[#111417]">30 days</option>
+            <option value={90} className="bg-[#111417]">90 days</option>
           </select>
         </div>
       </div>
 
       {/* Center: Real Efficiency Metric */}
       <div className="my-2 flex flex-col items-center justify-center z-10 text-center">
-        <span className="rounded-full bg-white/10 border border-white/15 px-3 py-0.5 text-xs font-black text-white font-mono shadow-xs">
+        <span className="text-xl font-bold text-white tabular-nums tracking-tight">
           {deltaLabel}
         </span>
-        <span className="text-[10px] text-white/60 font-medium mt-1">
+        <span className="text-xs text-white/70 font-normal mt-0.5">
           {subtitle}
         </span>
       </div>

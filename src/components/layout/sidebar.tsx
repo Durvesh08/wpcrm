@@ -41,27 +41,23 @@ const ROLE_CHIP: Record<
 > = {
   owner: {
     icon: Crown,
-    label: 'Super Admin',
-    // Acid lime & high-contrast: Super Admin indicator
-    className: 'border-[#D7FA00]/60 bg-[#D7FA00]/20 text-[#D7FA00] font-bold shadow-xs',
+    label: 'Owner',
+    className: 'bg-primary/10 text-primary border border-primary/20',
   },
   admin: {
     icon: Shield,
     label: 'Admin',
-    // Primary-tinted: significant but not as scarce as owner.
-    className: 'border-primary/40 bg-primary/10 text-primary',
+    className: 'bg-muted text-foreground border border-border/60',
   },
   agent: {
     icon: UserCog,
     label: 'Agent',
-    // Neutral slate: the operational default.
-    className: 'border-border bg-muted text-foreground',
+    className: 'bg-muted/50 text-muted-foreground border border-border/40',
   },
   viewer: {
     icon: User,
     label: 'Viewer',
-    // Muted slate: read-only role; visually quieter than agent.
-    className: 'border-border bg-card text-muted-foreground',
+    className: 'bg-muted/40 text-muted-foreground border border-border/30',
   },
 };
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -194,11 +190,11 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               />
             </div>
             <div className="min-w-0">
-              <span className="text-foreground block truncate text-sm font-black tracking-[0.18em]">
+              <span className="text-foreground block truncate text-sm font-bold tracking-tight">
                 ZOVAIX
               </span>
-              <span className="text-muted-foreground block truncate text-[10px] font-medium tracking-[0.22em] uppercase">
-                AI revenue workspace
+              <span className="text-muted-foreground block truncate text-xs font-normal">
+                Workspace
               </span>
             </div>
           </Link>
@@ -216,7 +212,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
           {navSections.map((section) => (
             <div key={section.title}>
-              <p className="text-muted-foreground/80 mb-2 px-3 text-[11px] font-bold tracking-[0.2em] uppercase">
+              <p className="text-muted-foreground/80 mb-2 px-3 text-[11px] font-semibold tracking-wide">
                 {section.title}
               </p>
               <ul className="flex flex-col gap-1">
@@ -257,7 +253,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                           <span
                             aria-label="Beta feature"
                             className={cn(
-                              'rounded-full px-1.5 py-0.5 text-[9px] font-semibold tracking-wider uppercase',
+                              'rounded-md px-1.5 py-0.5 text-[9px] font-semibold tracking-wide',
                               isActive
                                 ? 'bg-[#0D120D]/20 text-[#0D120D]'
                                 : 'border border-amber-500/40 bg-amber-500/10 text-amber-300'
@@ -313,28 +309,28 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                       alt={profile.full_name ?? 'Avatar'}
                     />
                   ) : null}
-                  <AvatarFallback className="bg-primary/20 text-primary text-xs font-mono font-black rounded-[10px]">
+                  <AvatarFallback className="bg-muted text-foreground text-xs font-semibold rounded-lg">
                     {profile?.full_name?.charAt(0)?.toUpperCase() ??
                       profile?.email?.charAt(0)?.toUpperCase() ??
                       'U'}
                   </AvatarFallback>
                 </Avatar>
-                <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-background shadow-[0_0_6px_rgba(215,250,0,0.6)]" />
+                <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
-                  <p className="text-foreground truncate text-xs sm:text-sm font-bold">
+                  <p className="text-foreground truncate text-xs sm:text-sm font-semibold">
                     {profile?.full_name ?? 'User'}
                   </p>
                   {accountRole && (
                     <span
-                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase ${ROLE_CHIP[accountRole].className}`}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${ROLE_CHIP[accountRole].className}`}
                     >
                       {ROLE_CHIP[accountRole].label}
                     </span>
                   )}
                 </div>
-                <p className="text-muted-foreground truncate text-[11px] font-mono">
+                <p className="text-muted-foreground truncate text-xs">
                   {profile?.email ?? ''}
                 </p>
               </div>

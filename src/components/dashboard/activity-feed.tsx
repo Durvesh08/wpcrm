@@ -27,15 +27,14 @@ type PageSize = (typeof PAGE_SIZES)[number]
 
 interface KindTheme {
   icon: ComponentType<{ className?: string }>
-  badge: string
 }
 
 const KIND_THEME: Record<ActivityKind, KindTheme> = {
-  message: { icon: MessageSquare, badge: 'bg-sky-500/15 text-sky-400 border border-sky-500/25' },
-  contact: { icon: UserPlus, badge: 'bg-primary/15 text-primary border border-primary/25' },
-  deal: { icon: Briefcase, badge: 'bg-violet-500/15 text-violet-400 border border-violet-500/25' },
-  broadcast: { icon: Radio, badge: 'bg-amber-400/15 text-amber-300 border border-amber-400/25' },
-  automation: { icon: Zap, badge: 'bg-rose-500/15 text-rose-400 border border-rose-500/25' },
+  message: { icon: MessageSquare },
+  contact: { icon: UserPlus },
+  deal: { icon: Briefcase },
+  broadcast: { icon: Radio },
+  automation: { icon: Zap },
 }
 
 export function ActivityFeed({ items, loading }: ActivityFeedProps) {
@@ -47,19 +46,19 @@ export function ActivityFeed({ items, loading }: ActivityFeedProps) {
     i === 0 || totalLoaded > PAGE_SIZES[i - 1]
 
   return (
-    <section className="zovaix-glass-card relative overflow-hidden rounded-[26px]">
-      <header className="flex items-center justify-between border-b border-border/60 px-5 sm:px-6 py-4 bg-muted/20">
+    <section className="relative overflow-hidden rounded-2xl border border-border/70 bg-card">
+      <header className="flex items-center justify-between border-b border-border/60 px-5 sm:px-6 py-4 bg-muted/15">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-[9px] bg-primary/15 text-primary border border-primary/25">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted text-foreground">
             <Activity className="h-4 w-4" />
           </div>
-          <h2 className="text-sm font-bold text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             Recent Activity
           </h2>
         </div>
         <Link
           href="/inbox"
-          className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-background/60 px-3 py-1 text-xs font-bold text-muted-foreground hover:text-foreground hover:bg-card transition-all"
+          className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
         >
           View all →
         </Link>
@@ -86,19 +85,14 @@ export function ActivityFeed({ items, loading }: ActivityFeedProps) {
               const theme = KIND_THEME[it.kind]
               const Icon = theme.icon
               const row = (
-                <div className="flex items-center gap-3.5 px-5 sm:px-6 py-3 transition-colors hover:bg-muted/30">
-                  <span
-                    className={cn(
-                      'flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px]',
-                      theme.badge,
-                    )}
-                  >
+                <div className="flex items-center gap-3.5 px-5 sm:px-6 py-3 transition-colors hover:bg-muted/20">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
                     <Icon className="h-4 w-4" />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-xs sm:text-sm font-semibold text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-foreground">
                     {it.text}
                   </span>
-                  <span className="shrink-0 rounded-full bg-muted/60 px-2.5 py-0.5 text-[11px] font-mono text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {relativeTime(it.at)}
                   </span>
                 </div>
@@ -116,14 +110,14 @@ export function ActivityFeed({ items, loading }: ActivityFeedProps) {
               )
             })}
           </ul>
-          <footer className="flex items-center justify-between border-t border-border/70 px-5 sm:px-6 py-3 text-xs bg-muted/15">
-            <span className="font-mono text-muted-foreground">
+          <footer className="flex items-center justify-between border-t border-border/60 px-5 sm:px-6 py-3 text-xs bg-muted/10">
+            <span className="text-xs text-muted-foreground">
               Showing {visible.length} of {totalLoaded}
               {totalLoaded === 50 ? '+' : ''}
             </span>
             <div className="flex items-center gap-1.5">
-              <span className="mr-1 text-[11px] font-mono uppercase tracking-wider text-muted-foreground">
-                Show
+              <span className="mr-1 text-xs text-muted-foreground">
+                Show:
               </span>
               {PAGE_SIZES.map((size, i) => {
                 const disabled = !isSizeUseful(size, i)
@@ -135,9 +129,9 @@ export function ActivityFeed({ items, loading }: ActivityFeedProps) {
                     onClick={() => setPageSize(size)}
                     disabled={disabled}
                     className={cn(
-                      'rounded-full px-2.5 py-0.5 text-xs font-mono font-bold transition-all',
+                      'rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
                       isActive
-                        ? 'bg-primary text-primary-foreground shadow-xs'
+                        ? 'bg-foreground text-background font-semibold'
                         : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                       disabled && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground',
                     )}

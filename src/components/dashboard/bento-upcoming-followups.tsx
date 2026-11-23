@@ -109,18 +109,17 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
           </div>
         </div>
 
-        {/* Real Current Month Pill */}
-        <div className="shrink-0 rounded-full bg-muted/60 px-3.5 py-1.5 text-xs font-bold text-foreground border border-border/50">
+        {/* Current Month */}
+        <div className="shrink-0 rounded-lg bg-muted px-2.5 py-1 text-xs font-medium text-foreground">
           {selectedDay.monthName}
         </div>
       </div>
 
-      {/* Center: Row of 6 Dynamic Date Pills */}
+      {/* Center: Row of 6 Date Buttons */}
       <div className="my-5">
-        <div className="grid grid-cols-6 gap-2 sm:gap-2.5">
+        <div className="grid grid-cols-6 gap-2">
           {dateTokens.map((token, idx) => {
             const isSelected = idx === selectedDayIndex;
-            // Check if this date has any real scheduled calls
             const hasCallsOnDay = upcomingReminders.some(
               (r) => new Date(r.due_at).toISOString().split('T')[0] === token.dayKey
             );
@@ -130,16 +129,16 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
                 key={token.dayKey}
                 type="button"
                 onClick={() => setSelectedDayIndex(idx)}
-                className={`relative flex flex-col items-center justify-center py-3.5 sm:py-4 px-1 rounded-full transition-all duration-200 cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center py-3 px-1 rounded-xl transition-all duration-150 cursor-pointer ${
                   isSelected
-                    ? 'bg-[#D7FA00] text-[#0D120D] font-bold shadow-[0_6px_20px_-4px_rgba(215,250,0,0.6)] scale-[1.04]'
-                    : 'bg-slate-100/90 hover:bg-slate-200/90 dark:bg-muted/40 text-slate-700 dark:text-muted-foreground hover:text-slate-900 dark:hover:text-foreground font-medium'
+                    ? 'bg-foreground text-background font-semibold shadow-sm'
+                    : 'bg-muted/50 hover:bg-muted text-muted-foreground hover:text-foreground font-normal'
                 }`}
               >
-                <span className="text-base sm:text-lg font-bold leading-none">
+                <span className="text-base font-semibold leading-none">
                   {token.dayNum}
                 </span>
-                <span className="text-[10px] sm:text-[11px] mt-1 font-semibold leading-none opacity-85">
+                <span className="text-[11px] mt-1 font-medium leading-none opacity-80">
                   {token.dayName}
                 </span>
                 {hasCallsOnDay && !isSelected && (
@@ -150,22 +149,22 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
           })}
         </div>
 
-        {/* Dynamic Day Schedule Details (Real Data Only) */}
+        {/* Dynamic Day Schedule Details */}
         <div className="mt-4">
           {loading ? (
             <div className="py-4 text-center text-xs text-muted-foreground animate-pulse">
               Checking scheduled meetings...
             </div>
           ) : callsForSelectedDate.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border/70 p-3.5 text-center bg-muted/15 flex items-center justify-between">
-              <span className="text-xs text-muted-foreground font-medium">
-                No calls scheduled for {selectedDay.dayName}, {selectedDay.dayNum}.
+            <div className="rounded-xl border border-border/60 p-3 text-center bg-muted/20 flex items-center justify-between">
+              <span className="text-xs text-muted-foreground font-normal">
+                No calls scheduled for {selectedDay.dayName}, {selectedDay.dayNum}
               </span>
               <Link
                 href="/calendar"
-                className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline shrink-0"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline shrink-0"
               >
-                <Plus className="h-3 w-3" /> Book Call
+                <Plus className="h-3 w-3" /> Book call
               </Link>
             </div>
           ) : (
@@ -173,10 +172,10 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
               {callsForSelectedDate.slice(0, 2).map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-xl border border-border/70 bg-card/80 p-2.5 flex items-center justify-between text-xs shadow-xs"
+                  className="rounded-lg border border-border/60 bg-card p-2.5 flex items-center justify-between text-xs"
                 >
                   <div className="min-w-0 flex items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-muted text-foreground">
                       {item.kind === 'meeting' ? (
                         <Video className="h-3 w-3" />
                       ) : (
