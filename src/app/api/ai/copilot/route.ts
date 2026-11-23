@@ -257,7 +257,7 @@ export async function POST(request: Request) {
       const hasCredit = await claimManagedAiCredit(supabase, userId, 'copilot');
       if (!hasCredit) {
         return NextResponse.json({
-          error: `Your included AI Copilot allowance of ${MANAGED_AI_LIMITS.copilot} requests has been used. Add your own API key in AI Agents to continue.`,
+          error: `Your included AI Copilot allowance of ${MANAGED_AI_LIMITS.copilot} monthly requests has been used. It will automatically reset on your next subscription billing date, or you can add your own API key in AI Agents.`,
           code: 'managed_copilot_limit_reached',
         }, { status: 429 });
       }

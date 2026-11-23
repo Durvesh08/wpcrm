@@ -625,7 +625,7 @@ function CreditMeter({
     limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   const valueText = unlimited
     ? `${used.toLocaleString()} used · Unlimited`
-    : `${used.toLocaleString()} used · ${Math.max(0, remaining ?? 0).toLocaleString()} left`;
+    : `${used.toLocaleString()} / ${limit} used · Resets with subscription`;
 
   return (
     <div className="border-border bg-background/60 rounded-lg border p-3">

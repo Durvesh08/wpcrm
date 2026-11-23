@@ -107,7 +107,7 @@ async function loadManagedAiCredits(supabase: SupabaseClient, userId: string) {
   const { data, error } = await supabase
     .from('ai_usage_credits')
     .select(
-      'managed_auto_reply_count, managed_copilot_count'
+      'managed_auto_reply_count, managed_copilot_count, period_start, period_end, created_at'
     )
     .eq('user_id', userId)
     .maybeSingle();
@@ -136,12 +136,46 @@ async function loadManagedAiCredits(supabase: SupabaseClient, userId: string) {
     };
   }
 
+  // Automatic subscription cycle rollover check
+  let copilotUsed = Math.max(0, data?.managed_copilot_count ?? 0);
+  let nextResetAt: string | null = null;
+
+  if (data) {
+    const now = new Date();
+    let periodEnd = (data as { period_end?: string }).period_end
+      ? new Date((data as { period_end?: string }).period_end!)
+      : new Date(new Date(data.created_at || now).setMonth(new Date(data.created_at || now).getMonth() + 1));
+
+    if (now >= periodEnd) {
+      let periodStart = new Date(periodEnd);
+      while (periodEnd <= now) {
+        periodStart = new Date(periodEnd);
+        periodEnd.setMonth(periodEnd.getMonth() + 1);
+      }
+
+      void supabase
+        .from('ai_usage_credits')
+        .update({
+          managed_copilot_count: 0,
+          period_start: periodStart.toISOString(),
+          period_end: periodEnd.toISOString(),
+          updated_at: now.toISOString(),
+        })
+        .eq('user_id', userId);
+
+      copilotUsed = 0;
+      nextResetAt = periodEnd.toISOString();
+    } else {
+      nextResetAt = periodEnd.toISOString();
+    }
+  }
+
   const autoReplyUsed = Math.max(0, data?.managed_auto_reply_count ?? 0);
-  const copilotUsed = Math.max(0, data?.managed_copilot_count ?? 0);
   return {
     available: true,
     unlimited,
     limits,
+    next_reset_at: nextResetAt,
     used: {
       auto_reply: autoReplyUsed,
       copilot: copilotUsed,

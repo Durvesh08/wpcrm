@@ -653,7 +653,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
                       AI Copilot
                     </p>
                     <p className="text-muted-foreground text-xs">
-                      Page-aware suggestions for {title}
+                      Page-aware suggestions for {title} • 15 monthly requests
                     </p>
                   </div>
                 </div>
