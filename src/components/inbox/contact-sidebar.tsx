@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { maskPhoneNumber, formatContactIdentifier } from "@/lib/auth/phone-mask";
+import { formatCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type { Contact, Deal, ContactNote, Tag, ConversationStatus } from "@/types";
 import Link from "next/link";
@@ -61,6 +62,7 @@ const STATUS_LABEL: Record<ConversationStatus, string> = {
   open: "Open",
   pending: "Waiting",
   closed: "Closed",
+  snoozed: "Snoozed",
 };
 
 const REMINDERS = [
@@ -69,6 +71,10 @@ const REMINDERS = [
   { label: "3 days", days: 3, hour: 10 },
 ];
 
+type DealWithStage = Deal & {
+  stage?: { name?: string | null } | { name?: string | null }[] | null;
+};
+
 export function ContactSidebar({
   contact,
   conversationId,
@@ -76,9 +82,9 @@ export function ContactSidebar({
   onStatusChange,
   onContactUpdated,
 }: ContactSidebarProps) {
-  const { accountId, canViewRawPhoneNumbers } = useAuth();
+  const { accountId, canViewRawPhoneNumbers, defaultCurrency } = useAuth();
   const [copied, setCopied] = useState(false);
-  const [deals, setDeals] = useState<Deal[]>([]);
+  const [deals, setDeals] = useState<DealWithStage[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
   const [contactTags, setContactTags] = useState<(Tag & { contact_tag_id: string })[]>([]);
   const [allTags, setAllTags] = useState<Tag[]>([]);
@@ -121,7 +127,7 @@ export function ContactSidebar({
     const supabase = createClient();
 
     const [dealsRes, notesRes, tagsRes, allTagsRes] = await Promise.all([
-      supabase.from("deals").select("*").eq("contact_id", contact.id).order("created_at", { ascending: false }),
+      supabase.from("deals").select("*, stage:pipeline_stages(name)").eq("contact_id", contact.id).order("created_at", { ascending: false }),
       supabase.from("contact_notes").select("*").eq("contact_id", contact.id).order("created_at", { ascending: false }),
       supabase.from("contact_tags").select("id, tags(*)").eq("contact_id", contact.id),
       supabase.from("tags").select("*").eq("account_id", accountId).order("name"),
@@ -419,7 +425,7 @@ export function ContactSidebar({
                   <Sparkles className="mr-2 h-4 w-4 text-purple-500" />
                   Auto-Profile with AI
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => { window.location.href = `/contacts/${contact.id}` }}>
+                <DropdownMenuItem onClick={() => { window.location.href = `/contacts?contactId=${encodeURIComponent(contact.id)}` }}>
                     <UserPlus className="mr-2 h-4 w-4" />
                     Full Contact Page
                 </DropdownMenuItem>
@@ -656,7 +662,14 @@ export function ContactSidebar({
             <TabsContent value="deals" className="mt-4 space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
               <div className="flex justify-between items-center px-1">
                 <span className="text-xs font-semibold text-muted-foreground">{deals.length} Active Deals</span>
-                <Button variant="ghost" size="sm" className="h-6 text-[10px] font-bold text-primary hover:text-primary hover:bg-primary/10">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 text-[10px] font-bold text-primary hover:text-primary hover:bg-primary/10"
+                  onClick={() => {
+                    window.location.href = `/pipelines?newDeal=true&contactId=${encodeURIComponent(contact.id)}`;
+                  }}
+                >
                   <Plus className="h-3 w-3 mr-1" /> New Deal
                 </Button>
               </div>
@@ -669,7 +682,10 @@ export function ContactSidebar({
                     <p className="text-xs font-medium text-muted-foreground">No active pipeline deals.</p>
                   </div>
                 ) : (
-                  deals.map((deal) => (
+                  deals.map((deal) => {
+                    const embeddedStage = Array.isArray(deal.stage) ? deal.stage[0] : deal.stage;
+                    const stageLabel = embeddedStage?.name || (deal.status === 'won' ? 'Won' : deal.status === 'lost' ? 'Lost' : 'Open Deal');
+                    return (
                     <Link
                       key={deal.id}
                       href={`/pipelines?deal=${deal.id}`}
@@ -678,20 +694,21 @@ export function ContactSidebar({
                       <div className="flex items-start justify-between">
                         <span className="font-semibold text-sm line-clamp-1 group-hover:text-primary transition-colors">{deal.title}</span>
                         <span className="text-xs font-bold text-emerald-600 bg-emerald-500/10 px-2 py-0.5 rounded-md tabular-nums shrink-0">
-                          ${(deal.value ?? 0).toLocaleString()}
+                          {formatCurrency(deal.value ?? 0, deal.currency || defaultCurrency)}
                         </span>
                       </div>
                       <div className="mt-2 flex items-center justify-between text-[10px] font-medium text-muted-foreground">
                         <div className="flex items-center gap-1.5">
                           <CircleDot className="h-3 w-3 text-primary/60" />
-                          <span className="uppercase tracking-wider">{deal.stage_id.split('-')[0] || "Pipeline"}</span>
+                          <span className="uppercase tracking-wider">{stageLabel}</span>
                         </div>
                         <span className="flex items-center gap-1">
                           <ChevronRight className="h-3 w-3 group-hover:translate-x-0.5 transition-transform" />
                         </span>
                       </div>
                     </Link>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </TabsContent>

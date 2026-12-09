@@ -1,4 +1,4 @@
-import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { createClient as createAdminClient, type SupabaseClient } from '@supabase/supabase-js';
 
 type RepairableUser = {
   id: string;
@@ -6,9 +6,9 @@ type RepairableUser = {
   user_metadata?: Record<string, unknown> | null;
 };
 
-let adminClient: any = null;
+let adminClient: SupabaseClient | null = null;
 
-function admin(): any {
+function admin(): SupabaseClient {
   if (!adminClient) {
     adminClient = createAdminClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,

@@ -15,7 +15,7 @@ import { Copy } from 'lucide-react';
 
 export function WidgetSettings() {
   const supabase = createClient();
-  const { accountId, loading: authLoading } = useAuth();
+  const { accountId, loading: authLoading, profileLoading } = useAuth();
   
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -28,7 +28,7 @@ export function WidgetSettings() {
   const [showOnMobile, setShowOnMobile] = useState(true);
   
   useEffect(() => {
-    if (authLoading || !accountId) return;
+    if (authLoading || profileLoading || !accountId) return;
     
     const fetchConfig = async () => {
       setLoading(true);
@@ -36,7 +36,11 @@ export function WidgetSettings() {
         .from('widget_configs')
         .select('*')
         .eq('account_id', accountId)
-        .single();
+        .maybeSingle();
+
+      if (error) {
+        console.error('[widget-settings] load failed:', error);
+      }
         
       if (data) {
         setEnabled(data.enabled ?? true);
@@ -50,10 +54,18 @@ export function WidgetSettings() {
     };
     
     fetchConfig();
-  }, [accountId, authLoading, supabase]);
+  }, [accountId, authLoading, profileLoading, supabase]);
 
   const saveConfig = async () => {
     if (!accountId) return;
+    const validColor = /^#[0-9a-fA-F]{6}$/.test(primaryColor.trim())
+      ? primaryColor.trim()
+      : '#25D366';
+    if (validColor !== primaryColor) {
+      setPrimaryColor(validColor);
+      toast.error('Primary color must be a valid 6-digit hex code (e.g. #25D366)');
+      return;
+    }
     setSaving(true);
     
     const payload = {
@@ -62,7 +74,7 @@ export function WidgetSettings() {
       greeting_text: greetingText,
       prefilled_message: prefilledMessage,
       position,
-      primary_color: primaryColor,
+      primary_color: validColor,
       show_on_mobile: showOnMobile,
       updated_at: new Date().toISOString()
     };
@@ -89,7 +101,7 @@ export function WidgetSettings() {
     toast.success('Snippet copied to clipboard');
   };
 
-  if (loading || authLoading) {
+  if (loading || authLoading || profileLoading) {
     return <div className="p-8 text-center text-sm text-muted-foreground">Loading widget settings...</div>;
   }
   

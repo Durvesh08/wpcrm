@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { extractJsonObject } from './route'
+import { extractJsonObject } from '@/lib/contacts/extract-json'
 
 describe('extractJsonObject — robust LLM JSON parsing', () => {
   it('parses valid JSON inside markdown code fences', () => {

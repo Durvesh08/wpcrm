@@ -70,4 +70,21 @@ describe('parseContactCsv', () => {
       ],
     });
   });
+
+  it('handles RFC 4180 escaped quotes, apostrophes, UTF-8 BOM, and multiline cells', () => {
+    const csv = `\ufeffphone,name,company,tags\r\n"+15551112222","Maria D'Souza","Acme ""North""\nCorp","VIP; Enterprise"`;
+    expect(parseContactCsv(csv)).toEqual({
+      hasTagsColumn: true,
+      hasCompanyColumn: true,
+      rows: [
+        {
+          phone: '+15551112222',
+          name: "Maria D'Souza",
+          email: undefined,
+          company: 'Acme "North"\nCorp',
+          tagNames: ['VIP', 'Enterprise'],
+        },
+      ],
+    });
+  });
 });

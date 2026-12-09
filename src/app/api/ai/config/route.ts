@@ -13,7 +13,7 @@ import {
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption';
 import { validateAiCredentials } from '@/lib/ai/validate';
 import { embedTexts } from '@/lib/ai/embeddings';
-import { MANAGED_AI_LIMITS } from '@/lib/ai/managed-usage';
+import { getManagedAiUsage } from '@/lib/ai/managed-usage';
 import { AiError, type AiProvider } from '@/lib/ai/types';
 import { isAiProvider } from '@/lib/ai/defaults';
 
@@ -22,13 +22,20 @@ function bad(message: string) {
 }
 
 const CONFIG_COLUMNS =
-  'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, api_key, embeddings_api_key, platform_ai_enabled';
+  'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, api_key, embeddings_api_key, platform_ai_enabled, workspace_timezone, preferred_language';
 const LEGACY_CONFIG_COLUMNS =
   'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, api_key, embeddings_api_key';
 
 function hasMissingOptionalAiColumns(error: unknown) {
   const candidate = error as { code?: string; message?: string } | null;
-  return Boolean(candidate && (candidate.code === '42703' || candidate.code === 'PGRST204') && candidate.message?.includes('platform_ai_enabled'));
+  const msg = candidate?.message ?? '';
+  return Boolean(
+    candidate &&
+      (candidate.code === '42703' || candidate.code === 'PGRST204') &&
+      (msg.includes('platform_ai_enabled') ||
+        msg.includes('workspace_timezone') ||
+        msg.includes('preferred_language'))
+  );
 }
 
 /**
@@ -67,7 +74,7 @@ export async function GET() {
       );
     }
 
-    const managedCredits = await loadManagedAiCredits(supabase, userId);
+    const managedCredits = await loadManagedAiCredits(supabase, accountId, userId);
 
     if (!data) {
       return NextResponse.json({
@@ -96,102 +103,31 @@ export async function GET() {
   }
 }
 
-async function loadManagedAiCredits(supabase: SupabaseClient, userId: string) {
-  const limits = {
-    auto_reply: MANAGED_AI_LIMITS.autoReply,
-    copilot: MANAGED_AI_LIMITS.copilot,
-  };
-
-  const unlimited = false;
-
-  const { data, error } = await supabase
-    .from('ai_usage_credits')
-    .select(
-      'managed_auto_reply_count, managed_copilot_count, period_start, period_end, created_at'
-    )
-    .eq('user_id', userId)
-    .maybeSingle();
-
-  if (error) {
-    const candidate = error as { code?: string; message?: string };
-    const missingCreditsMigration =
-      candidate.code === '42P01' ||
-      candidate.code === 'PGRST205' ||
-      candidate.code === '42703' ||
-      candidate.code === 'PGRST204' ||
-      candidate.message?.includes('ai_usage_credits');
-    if (!missingCreditsMigration) {
-      console.error('[ai/config GET] credit usage fetch error:', error);
-    }
-    return {
-      available: false,
-      unlimited,
-      limits,
-      used: { auto_reply: 0, copilot: 0, total: 0 },
-      remaining: {
-        auto_reply: limits.auto_reply,
-        copilot: limits.copilot,
-        total: limits.auto_reply + limits.copilot,
-      },
-    };
-  }
-
-  // Automatic subscription cycle rollover check
-  let copilotUsed = Math.max(0, data?.managed_copilot_count ?? 0);
-  let nextResetAt: string | null = null;
-
-  if (data) {
-    const now = new Date();
-    let periodEnd = (data as { period_end?: string }).period_end
-      ? new Date((data as { period_end?: string }).period_end!)
-      : new Date(new Date(data.created_at || now).setMonth(new Date(data.created_at || now).getMonth() + 1));
-
-    if (now >= periodEnd) {
-      let periodStart = new Date(periodEnd);
-      while (periodEnd <= now) {
-        periodStart = new Date(periodEnd);
-        periodEnd.setMonth(periodEnd.getMonth() + 1);
-      }
-
-      void supabase
-        .from('ai_usage_credits')
-        .update({
-          managed_copilot_count: 0,
-          period_start: periodStart.toISOString(),
-          period_end: periodEnd.toISOString(),
-          updated_at: now.toISOString(),
-        })
-        .eq('user_id', userId);
-
-      copilotUsed = 0;
-      nextResetAt = periodEnd.toISOString();
-    } else {
-      nextResetAt = periodEnd.toISOString();
-    }
-  }
-
-  const autoReplyUsed = Math.max(0, data?.managed_auto_reply_count ?? 0);
+async function loadManagedAiCredits(
+  supabase: SupabaseClient,
+  accountId: string,
+  userId: string
+) {
+  const usage = await getManagedAiUsage(supabase, accountId, userId);
+  const autoReplyRemaining = Math.max(0, usage.autoReplyLimit - usage.autoReplyUsed);
+  const copilotRemaining = Math.max(0, usage.copilotLimit - usage.copilotUsed);
   return {
     available: true,
-    unlimited,
-    limits,
-    next_reset_at: nextResetAt,
+    unlimited: false,
+    limits: {
+      auto_reply: usage.autoReplyLimit,
+      copilot: usage.copilotLimit,
+    },
+    next_reset_at: usage.resetAt,
     used: {
-      auto_reply: autoReplyUsed,
-      copilot: copilotUsed,
-      total: autoReplyUsed + copilotUsed,
+      auto_reply: usage.autoReplyUsed,
+      copilot: usage.copilotUsed,
+      total: usage.autoReplyUsed + usage.copilotUsed,
     },
     remaining: {
-      auto_reply: unlimited
-        ? null
-        : Math.max(0, limits.auto_reply - autoReplyUsed),
-      copilot: unlimited ? null : Math.max(0, limits.copilot - copilotUsed),
-      total: unlimited
-        ? null
-        : Math.max(
-            0,
-            limits.auto_reply + limits.copilot - autoReplyUsed - copilotUsed
-          ),
+      auto_reply: autoReplyRemaining,
+      copilot: copilotRemaining,
+      total: autoReplyRemaining + copilotRemaining,
     },
   };
 }
@@ -223,7 +159,7 @@ export async function POST(request: Request) {
     if (!isAiProvider(provider)) {
       return bad('provider must be "openai", "anthropic", or "gemini"');
     }
-    const model = usePlatformAi ? 'gemini-3.6-flash' : typeof body.model === 'string' ? body.model.trim() : '';
+    const model = usePlatformAi ? 'gemini-2.5-flash' : typeof body.model === 'string' ? body.model.trim() : '';
     if (!model) return bad('model is required');
 
     const systemPrompt =
@@ -336,7 +272,13 @@ export async function POST(request: Request) {
       }
     }
 
-    const encryptedKey = usePlatformAi ? encrypt('zovaix-managed-key') : rawKey ? encrypt(rawKey) : null;
+    // Preserve any existing BYO API key when switching into Managed AI so admins
+    // don't lose their key; only seed the managed placeholder on brand-new rows.
+    const encryptedKey = rawKey
+      ? encrypt(rawKey)
+      : !existing && usePlatformAi
+        ? encrypt('zovaix-managed-key')
+        : null;
     const shared: Record<string, unknown> = {
       provider,
       model,
@@ -346,12 +288,29 @@ export async function POST(request: Request) {
       auto_reply_max_per_conversation: maxPer,
       platform_ai_enabled: usePlatformAi,
     };
+    if (typeof body.workspace_timezone === 'string' && body.workspace_timezone.trim()) {
+      const tz = body.workspace_timezone.trim();
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+        shared.workspace_timezone = tz;
+      } catch {
+        return bad('Invalid workspace timezone identifier.');
+      }
+    }
+    if (typeof body.preferred_language === 'string' && body.preferred_language.trim()) {
+      shared.preferred_language = body.preferred_language.trim().slice(0, 60);
+    }
     if (rawEmbeddingsKey) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey);
     } else if (clearEmbeddingsKey) {
       shared.embeddings_api_key = null;
     }
-    const { platform_ai_enabled: _platformAiEnabled, ...legacyShared } = shared;
+    const {
+      platform_ai_enabled: _platformAiEnabled,
+      workspace_timezone: _workspaceTimezone,
+      preferred_language: _preferredLanguage,
+      ...legacyShared
+    } = shared;
 
     let platformAiAvailable = true;
 

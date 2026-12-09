@@ -81,7 +81,7 @@ export async function GET(
         'Content-Disposition': searchParams.get('download') === '1'
           ? `attachment; filename="whatsapp-${mediaId}"`
           : 'inline',
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': 'private, max-age=3600',
       },
     })
   } catch (error) {

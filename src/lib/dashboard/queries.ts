@@ -10,6 +10,8 @@ import {
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
+  DashboardAnalyticsBundle,
+  DashboardHealthSummary,
   MetricsBundle,
   PipelineDonutData,
   PipelineStageSlice,
@@ -26,6 +28,60 @@ import type {
 // ------------------------------------------------------------
 
 type DB = SupabaseClient
+
+export async function loadDashboardAnalytics(
+  db: DB,
+  accountId?: string | null,
+): Promise<DashboardAnalyticsBundle> {
+  if (accountId) {
+    const { data, error } = await db.rpc('get_dashboard_analytics', {
+      p_account_id: accountId,
+      p_today_start: startOfLocalDay().toISOString(),
+    })
+    if (!error && data && typeof data === 'object') {
+      const payload = data as {
+        metrics?: MetricsBundle
+        pipelineDonut?: PipelineDonutData
+        health?: DashboardHealthSummary
+      }
+      if (payload.metrics && payload.pipelineDonut && payload.health) {
+        return {
+          metrics: payload.metrics,
+          pipelineDonut: payload.pipelineDonut,
+          health: payload.health,
+        }
+      }
+    }
+  }
+
+  const [metrics, pipelineDonut] = await Promise.all([
+    loadMetrics(db),
+    loadPipelineDonut(db),
+  ])
+
+  let whatsappConnected = false
+  let whatsappVerifiedName: string | null = null
+  if (accountId) {
+    const { data: wa } = await db
+      .from('whatsapp_config')
+      .select('status, display_phone_number')
+      .eq('account_id', accountId)
+      .maybeSingle()
+    whatsappConnected = wa?.status === 'connected'
+    whatsappVerifiedName = (wa?.display_phone_number as string | null) ?? null
+  }
+
+  return {
+    metrics,
+    pipelineDonut,
+    health: {
+      unreadConversations: 0,
+      slaBreachedCount: 0,
+      whatsappConnected,
+      whatsappVerifiedName,
+    },
+  }
+}
 
 // --- 1. Metric cards ---------------------------------------------------
 
@@ -348,7 +404,7 @@ export async function loadActivity(db: DB, limit = 20): Promise<ActivityItem[]> 
         ? `Deal "${d.title}" in ${stage.name}`
         : `Deal "${d.title}" updated`,
       at: d.updated_at,
-      href: '/pipelines',
+      href: `/pipelines?deal=${d.id}`,
     })
   }
 

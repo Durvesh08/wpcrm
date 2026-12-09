@@ -11,20 +11,27 @@ export function DashboardEntranceLoader() {
 
   useEffect(() => {
     // Only play once per browser session
+    let cancelled = false;
+    let fadeTimer: ReturnType<typeof setTimeout> | undefined;
+    let removeTimer: ReturnType<typeof setTimeout> | undefined;
+
     try {
       const alreadyPlayed = sessionStorage.getItem(STORAGE_KEY);
       if (alreadyPlayed) {
         return;
       }
-      setVisible(true);
+
+      queueMicrotask(() => {
+        if (!cancelled) setVisible(true);
+      });
 
       // Ribbon reveal takes ~1.8s. Start smooth fade at 2.1s
-      const fadeTimer = setTimeout(() => {
+      fadeTimer = setTimeout(() => {
         setFading(true);
       }, 2100);
 
       // Unmount from DOM after fade completes
-      const removeTimer = setTimeout(() => {
+      removeTimer = setTimeout(() => {
         setVisible(false);
         try {
           sessionStorage.setItem(STORAGE_KEY, 'true');
@@ -34,11 +41,12 @@ export function DashboardEntranceLoader() {
       }, 2800);
 
       return () => {
-        clearTimeout(fadeTimer);
-        clearTimeout(removeTimer);
+        cancelled = true;
+        if (fadeTimer) clearTimeout(fadeTimer);
+        if (removeTimer) clearTimeout(removeTimer);
       };
     } catch {
-      // ignore
+      return undefined;
     }
   }, []);
 

@@ -132,7 +132,56 @@ export function validateFlowForActivation(
     }
   }
 
+  // Flag pure auto-advance cycles (infinite loops with zero suspending node in between)
+  const autoCycleNode = findPureAutoAdvanceCycle(nodes);
+  if (autoCycleNode) {
+    issues.push({
+      severity: "error",
+      scope: "node",
+      node_key: autoCycleNode,
+      message: `Infinite auto-advance loop detected passing through "${autoCycleNode}". Insert a Buttons/List/Input node or break the cycle.`,
+    });
+  }
+
   return issues;
+}
+
+const AUTO_ADVANCE_TYPES = new Set([
+  "start",
+  "send_message",
+  "send_media",
+  "condition",
+  "set_tag",
+  "http_fetch",
+]);
+
+function findPureAutoAdvanceCycle(nodes: NodeInput[]): string | null {
+  const byKey = new Map<string, NodeInput>();
+  for (const n of nodes) byKey.set(n.node_key, n);
+
+  const state = new Map<string, "visiting" | "done">();
+  function dfs(key: string): string | null {
+    const cur = state.get(key);
+    if (cur === "visiting") return key;
+    if (cur === "done") return null;
+    const node = byKey.get(key);
+    if (!node || !AUTO_ADVANCE_TYPES.has(node.node_type)) return null;
+    state.set(key, "visiting");
+    for (const next of outgoingEdges(node)) {
+      const hit = dfs(next);
+      if (hit) return hit;
+    }
+    state.set(key, "done");
+    return null;
+  }
+
+  for (const n of nodes) {
+    if (AUTO_ADVANCE_TYPES.has(n.node_type) && !state.has(n.node_key)) {
+      const hit = dfs(n.node_key);
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 // ============================================================
@@ -707,6 +756,71 @@ function validateNode(
       // beyond their existence.
       break;
 
+    case "http_fetch" as string: {
+      const cfg = node.config as {
+        url?: string;
+        next_node_key?: string;
+        error_next_key?: string;
+      };
+      if (!cfg.url?.trim()) {
+        issues.push({
+          severity: "error",
+          scope: "node",
+          node_key: node.node_key,
+          field: "url",
+          message: "HTTP Fetch node requires a URL.",
+        });
+      } else {
+        try {
+          const parsed = new URL(cfg.url.trim());
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            issues.push({
+              severity: "error",
+              scope: "node",
+              node_key: node.node_key,
+              field: "url",
+              message: "HTTP Fetch URL must use http:// or https://.",
+            });
+          }
+        } catch {
+          issues.push({
+            severity: "error",
+            scope: "node",
+            node_key: node.node_key,
+            field: "url",
+            message: "HTTP Fetch URL is invalid.",
+          });
+        }
+      }
+      if (!cfg.next_node_key) {
+        issues.push({
+          severity: "error",
+          scope: "node",
+          node_key: node.node_key,
+          field: "next_node_key",
+          message: "HTTP Fetch must point to a next node.",
+        });
+      } else if (!knownKeys.has(cfg.next_node_key)) {
+        issues.push({
+          severity: "error",
+          scope: "node",
+          node_key: node.node_key,
+          field: "next_node_key",
+          message: `HTTP Fetch points to non-existent node "${cfg.next_node_key}".`,
+        });
+      }
+      if (cfg.error_next_key && !knownKeys.has(cfg.error_next_key)) {
+        issues.push({
+          severity: "error",
+          scope: "node",
+          node_key: node.node_key,
+          field: "error_next_key",
+          message: `HTTP Fetch error branch points to non-existent node "${cfg.error_next_key}".`,
+        });
+      }
+      break;
+    }
+
     default:
       issues.push({
         severity: "error",
@@ -754,6 +868,13 @@ function outgoingEdges(node: NodeInput): string[] {
     case "set_tag": {
       const cfg = node.config as { next_node_key?: string };
       return cfg.next_node_key ? [cfg.next_node_key] : [];
+    }
+    case "http_fetch" as string: {
+      const cfg = node.config as { next_node_key?: string; error_next_key?: string };
+      const out: string[] = [];
+      if (cfg.next_node_key) out.push(cfg.next_node_key);
+      if (cfg.error_next_key) out.push(cfg.error_next_key);
+      return out;
     }
     case "condition": {
       const cfg = node.config as {

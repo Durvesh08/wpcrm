@@ -67,21 +67,25 @@ export default function PipelinesPage() {
   const [dealFormOpen, setDealFormOpen] = useState(false);
   const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
   const [defaultStageId, setDefaultStageId] = useState<string>("");
+  const [initialContactId, setInitialContactId] = useState<string>("");
 
   // Guard against double-seeding (React StrictMode double-effect in dev).
   const seedAttempted = useRef(false);
+  const handledUrlAction = useRef(false);
 
   const loadPipelines = useCallback(async () => {
+    if (!accountId) return [];
     const { data, error } = await supabase
       .from("pipelines")
       .select("*")
+      .eq("account_id", accountId)
       .order("created_at");
     if (error) {
       console.error("Failed to load pipelines:", error.message);
       return [];
     }
     return data ?? [];
-  }, [supabase]);
+  }, [supabase, accountId]);
 
   const loadStages = useCallback(
     async (pipelineId: string) => {
@@ -167,16 +171,77 @@ export default function PipelinesPage() {
     };
   }, [loadPipelines, seedDefaultPipeline]);
 
+  // Deep-link support: ?deal=<id> opens that deal across pipelines; ?newDeal=true&contactId=<id> opens creator
+  useEffect(() => {
+    if (loading || handledUrlAction.current || !accountId) return;
+    const params = new URLSearchParams(window.location.search);
+    const linkedDealId = params.get("deal");
+    const wantNewDeal = params.get("newDeal") === "true";
+    const contactParam = params.get("contactId") || "";
+
+    if (!linkedDealId && !wantNewDeal) {
+      handledUrlAction.current = true;
+      return;
+    }
+
+    if (wantNewDeal) {
+      handledUrlAction.current = true;
+      queueMicrotask(() => {
+        setEditingDeal(null);
+        setInitialContactId(contactParam);
+        setDefaultStageId(stages[0]?.id ?? "");
+        setDealFormOpen(true);
+      });
+      return;
+    }
+
+    if (linkedDealId) {
+      const localMatch = deals.find((d) => d.id === linkedDealId);
+      if (localMatch) {
+        handledUrlAction.current = true;
+        queueMicrotask(() => {
+          setEditingDeal(localMatch);
+          setInitialContactId("");
+          setDefaultStageId(localMatch.stage_id);
+          setDealFormOpen(true);
+        });
+        return;
+      }
+
+      let cancelled = false;
+      (async () => {
+        const { data } = await supabase
+          .from("deals")
+          .select("*, contact:contacts(*), assignee:profiles!deals_assigned_to_fkey(*)")
+          .eq("id", linkedDealId)
+          .eq("account_id", accountId)
+          .maybeSingle();
+        if (cancelled) return;
+        handledUrlAction.current = true;
+        if (data) {
+          const found = data as Deal;
+          if (found.pipeline_id && found.pipeline_id !== selectedPipelineId) {
+            setSelectedPipelineId(found.pipeline_id);
+          }
+          setEditingDeal(found);
+          setInitialContactId("");
+          setDefaultStageId(found.stage_id);
+          setDealFormOpen(true);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [loading, accountId, deals, stages, selectedPipelineId, supabase]);
+
   // Load stages + deals whenever selected pipeline changes.
-  // Clearing on no-selection is a legitimate sync with URL/prop
-  // state; the load completion uses async setters inside promise
-  // callbacks (not synchronous in the effect body).
   useEffect(() => {
     if (!selectedPipelineId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setStages([]);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setDeals([]);
+      queueMicrotask(() => {
+        setStages([]);
+        setDeals([]);
+      });
       return;
     }
     let cancelled = false;
@@ -214,25 +279,40 @@ export default function PipelinesPage() {
 
   const handleDealMoved = useCallback(
     async (dealId: string, newStageId: string) => {
+      const targetStage = stages.find((s) => s.id === newStageId);
+      const stageName = (targetStage?.name ?? "").toLowerCase();
+      const nextStatus: Deal["status"] = /\bwon\b/.test(stageName)
+        ? "won"
+        : /\blost\b/.test(stageName)
+          ? "lost"
+          : "open";
+
       // Optimistic update — board already animated; just persist.
       setDeals((prev) =>
-        prev.map((d) => (d.id === dealId ? { ...d, stage_id: newStageId } : d)),
+        prev.map((d) =>
+          d.id === dealId ? { ...d, stage_id: newStageId, status: nextStatus } : d
+        ),
       );
       const { error } = await supabase
         .from("deals")
-        .update({ stage_id: newStageId })
+        .update({
+          stage_id: newStageId,
+          status: nextStatus,
+          updated_at: new Date().toISOString(),
+        })
         .eq("id", dealId);
       if (error) {
         toast.error("Failed to move deal");
         refreshDeals();
       }
     },
-    [supabase, refreshDeals],
+    [supabase, stages, refreshDeals],
   );
 
   const handleAddDeal = useCallback(
     (stageId?: string) => {
       setEditingDeal(null);
+      setInitialContactId("");
       setDefaultStageId(stageId ?? stages[0]?.id ?? "");
       setDealFormOpen(true);
     },
@@ -241,6 +321,7 @@ export default function PipelinesPage() {
 
   const handleEditDeal = useCallback((deal: Deal) => {
     setEditingDeal(deal);
+    setInitialContactId("");
     setDefaultStageId(deal.stage_id);
     setDealFormOpen(true);
   }, []);
@@ -485,6 +566,7 @@ export default function PipelinesPage() {
         pipelineId={selectedPipelineId}
         stages={stages}
         defaultStageId={defaultStageId}
+        initialContactId={initialContactId}
         onSaved={refreshDeals}
       />
     </div>

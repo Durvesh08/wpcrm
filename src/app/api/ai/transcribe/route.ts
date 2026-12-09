@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAiConfig } from '@/lib/ai/config'
-import { transcribeAudio } from '@/lib/ai/transcribe'
+import { transcribeAudio, transcribeAudioBuffer } from '@/lib/ai/transcribe'
+import { decrypt } from '@/lib/whatsapp/encryption'
+import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { AiError } from '@/lib/ai/types'
 import { claimManagedAiCredit, MANAGED_AI_LIMITS } from '@/lib/ai/managed-usage'
 
@@ -32,11 +34,12 @@ export async function POST(request: Request) {
       )
     }
 
-    // Fetch the message and verify it's an audio message
+    // Fetch message & ensure it belongs to caller's workspace
     const { data: message, error: msgErr } = await supabase
       .from('messages')
-      .select('id, content_type, media_url, transcription_text')
+      .select('id, content_type, media_url, transcription_text, conversation_id, conversations!inner(account_id)')
       .eq('id', messageId)
+      .eq('conversations.account_id', accountId)
       .maybeSingle()
 
     if (msgErr || !message) {
@@ -88,24 +91,42 @@ export async function POST(request: Request) {
     }
 
     if (config.managedAi) {
-      const hasCredit = await claimManagedAiCredit(supabase, userId, 'copilot')
+      const hasCredit = await claimManagedAiCredit(supabase, accountId, userId, 'copilot')
       if (!hasCredit) {
         return NextResponse.json(
           {
             error: `Your included AI allowance of ${MANAGED_AI_LIMITS.copilot} requests has been used. Add your own API key in AI Agents to continue.`,
             code: 'managed_copilot_limit_reached',
           },
-          { status: 402 },
+          { status: 429 },
         )
       }
     }
 
-    // Build absolute URL for internal media proxy
-    const audioUrl = message.media_url.startsWith('/')
-      ? `${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'}${message.media_url}`
-      : message.media_url
-
-    const { transcription, summary } = await transcribeAudio(config, audioUrl)
+    // Download internal /api/whatsapp/media/:mediaId in-process via Meta API
+    // so serverless deployments don't bounce through an unauthenticated localhost hop.
+    let transcription = ''
+    let summary = ''
+    if (message.media_url.startsWith('/api/whatsapp/media/')) {
+      const mediaId = message.media_url.split('/').pop()?.split('?')[0] ?? ''
+      const { data: waCfg } = await supabase
+        .from('whatsapp_config')
+        .select('access_token')
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (!waCfg?.access_token || !mediaId) {
+        return NextResponse.json(
+          { error: 'WhatsApp credentials are not available to download this audio.' },
+          { status: 400 },
+        )
+      }
+      const accessToken = decrypt(waCfg.access_token)
+      const { url: downloadUrl } = await getMediaUrl({ mediaId, accessToken })
+      const { buffer, contentType } = await downloadMedia({ downloadUrl, accessToken })
+      ;({ transcription, summary } = await transcribeAudioBuffer(config, buffer, contentType))
+    } else {
+      ;({ transcription, summary } = await transcribeAudio(config, message.media_url))
+    }
 
     // Save transcription to the message
     const fullText = summary

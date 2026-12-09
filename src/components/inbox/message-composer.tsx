@@ -1,6 +1,6 @@
 "use client";
 import { useMemo } from "react";
-import { useQuickReplies } from "@/hooks/use-quick-replies";
+import { useQuickReplies, interpolateQuickReply } from "@/hooks/use-quick-replies";
 
 
 import {
@@ -99,6 +99,8 @@ interface MediaDraft {
 
 interface MessageComposerProps {
   conversationId: string;
+  contactName?: string | null;
+  contactPhone?: string | null;
   sessionExpired: boolean;
   onSend: (text: string, replyToId?: string, isInternalNote?: boolean) => void;
   onSendMedia: (payload: SendMediaPayload) => void;
@@ -120,6 +122,8 @@ const OPUS_ENCODER_PATH = "/opus/encoderWorker.min.js";
 
 export function MessageComposer({
   conversationId,
+  contactName,
+  contactPhone,
   sessionExpired,
   onSend,
   onSendMedia,
@@ -137,7 +141,11 @@ export function MessageComposer({
   
   const filteredReplies = useMemo(() => {
     if (!qrQuery) return replies;
-    return replies.filter((r: any) => r.shortcut.toLowerCase().includes(qrQuery.toLowerCase()) || r.content.toLowerCase().includes(qrQuery.toLowerCase()));
+    const q = qrQuery.toLowerCase();
+    return replies.filter(
+      (r: { shortcut: string; content: string }) =>
+        r.shortcut.toLowerCase().includes(q) || r.content.toLowerCase().includes(q)
+    );
   }, [replies, qrQuery]);
   const [drafting, setDrafting] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -179,7 +187,9 @@ export function MessageComposer({
   const canSend = useCan("send-messages");
   const readOnly = !canSend;
   // Media (like free-form text) is only allowed inside the 24h window.
-  const inputsDisabled = readOnly || sessionExpired;
+  // Internal notes are allowed even when the 24h window has expired.
+  const inputsDisabled = readOnly || (!isInternalNote && sessionExpired);
+  const mediaDisabled = readOnly || sessionExpired || isInternalNote;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -211,11 +221,11 @@ export function MessageComposer({
 
   const handleSend = useCallback(async () => {
     const trimmed = text.trim();
-    if (!trimmed || sending || sessionExpired) return;
+    if (!trimmed || sending || inputsDisabled) return;
 
     setSending(true);
     try {
-      onSend(trimmed, replyTo?.id);
+      onSend(trimmed, replyTo?.id, isInternalNote);
       setText("");
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
@@ -223,7 +233,7 @@ export function MessageComposer({
     } finally {
       setSending(false);
     }
-  }, [text, sending, sessionExpired, onSend, replyTo?.id]);
+  }, [text, sending, inputsDisabled, onSend, replyTo?.id, isInternalNote]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -242,7 +252,11 @@ export function MessageComposer({
           e.preventDefault();
           const selected = filteredReplies[qrIndex];
           if (selected) {
-            setText(prev => prev.replace(/(?:^|\s)\/[a-zA-Z0-9_-]*$/, ` ${selected.content} `).trimStart());
+            const resolved = interpolateQuickReply(selected.content, {
+              contactName,
+              contactPhone,
+            });
+            setText(prev => prev.replace(/(?:^|\s)\/[a-zA-Z0-9_-]*$/, ` ${resolved} `).trimStart());
             setQrOpen(false);
           }
           return;
@@ -512,7 +526,7 @@ export function MessageComposer({
           />
         </div>
       )}
-      {sessionExpired && (
+      {sessionExpired && !isInternalNote && (
         <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-500/10 px-3 py-2">
           <p className="text-xs text-amber-400">
             24-hour session expired. Use a template to re-engage.
@@ -599,7 +613,7 @@ export function MessageComposer({
           {/* Attach menu — photo / video / document / voice. */}
           <DropdownMenu>
             <DropdownMenuTrigger
-              disabled={inputsDisabled || busy}
+              disabled={mediaDisabled || busy}
               title={
                 readOnly
                   ? "Read-only — your role can't send messages"
@@ -700,6 +714,23 @@ export function MessageComposer({
             </GatedButton>
           </PaymentLinkDialog>
 
+          <GatedButton
+            variant={isInternalNote ? "default" : "ghost"}
+            size="sm"
+            canAct={!readOnly}
+            gateReason="add internal notes"
+            title={readOnly ? undefined : isInternalNote ? "Switch to customer reply" : "Add internal team note"}
+            onClick={() => setIsInternalNote((v) => !v)}
+            className={cn(
+              "h-9 w-9 shrink-0 p-0",
+              isInternalNote
+                ? "bg-amber-500 text-amber-950 hover:bg-amber-400"
+                : "text-muted-foreground hover:text-amber-500",
+            )}
+          >
+            <StickyNote className="h-4 w-4" />
+          </GatedButton>
+
           {qrOpen && filteredReplies.length > 0 && (
           <div className="absolute bottom-full left-0 z-50 mb-2 w-80 rounded-xl border border-border bg-card p-1 shadow-lg overflow-hidden animate-in fade-in slide-in-from-bottom-2">
             <div className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
@@ -707,11 +738,15 @@ export function MessageComposer({
               <span className="opacity-60">Use ↑↓ & Enter</span>
             </div>
             <div className="max-h-60 overflow-y-auto">
-              {filteredReplies.map((reply: any, i: number) => (
+              {filteredReplies.map((reply: { id: string; shortcut: string; content: string }, i: number) => (
                 <button
                   key={reply.id}
                   onClick={() => {
-                    setText(prev => prev.replace(/(?:^|\s)\/[a-zA-Z0-9_-]*$/, ` ${reply.content} `).trimStart());
+                    const resolved = interpolateQuickReply(reply.content, {
+                      contactName,
+                      contactPhone,
+                    });
+                    setText(prev => prev.replace(/(?:^|\s)\/[a-zA-Z0-9_-]*$/, ` ${resolved} `).trimStart());
                     setQrOpen(false);
                     textareaRef.current?.focus();
                   }}
@@ -735,19 +770,19 @@ export function MessageComposer({
             placeholder={
               readOnly
                 ? "Read-only — viewers cannot reply"
-                : sessionExpired
-                  ? "Session expired — use a template"
-                  : "Type a message..."
+                : isInternalNote
+                  ? "Write an internal team note (not sent to customer)..."
+                  : sessionExpired
+                    ? "Session expired — use a template or toggle internal note"
+                    : "Type a message... (type / for quick replies)"
             }
-            disabled={sessionExpired || readOnly}
+            disabled={inputsDisabled}
             rows={1}
-            // Textarea keeps its own inline title — the GatedButton
-            // wrapping pattern doesn't apply to non-button inputs.
-            // The placeholder text also surfaces the read-only state.
             title={readOnly ? "Read-only — your role can't send messages" : undefined}
-            className={cn(isInternalNote && "bg-amber-500/5 placeholder:text-amber-600/50 text-amber-900 dark:text-amber-100", 
+            className={cn(
+              isInternalNote && "border-amber-500/40 bg-amber-500/5 placeholder:text-amber-600/70 text-amber-950 dark:text-amber-100",
               "min-w-0 flex-1 resize-none rounded-2xl border border-border/70 bg-background/80 px-4 py-2 text-sm text-foreground placeholder-muted-foreground outline-none transition-all focus:border-[#D7FA00]/60 focus:ring-2 focus:ring-[#D7FA00]/20",
-              (sessionExpired || readOnly) && "cursor-not-allowed opacity-50"
+              inputsDisabled && "cursor-not-allowed opacity-50"
             )}
           />
 
@@ -755,11 +790,16 @@ export function MessageComposer({
             size="sm"
             canAct={!readOnly}
             gateReason="send messages"
-            disabled={!text.trim() || sessionExpired || sending}
+            disabled={!text.trim() || inputsDisabled || sending}
             onClick={handleSend}
-            className="h-9.5 w-9.5 shrink-0 rounded-xl bg-foreground text-background hover:opacity-90 dark:bg-[#D7FA00] dark:text-[#0D120D] dark:hover:bg-[#c6e600] disabled:opacity-40 font-bold transition-all active:scale-95 flex items-center justify-center p-0"
+            className={cn(
+              "h-9.5 w-9.5 shrink-0 rounded-xl disabled:opacity-40 font-bold transition-all active:scale-95 flex items-center justify-center p-0",
+              isInternalNote
+                ? "bg-amber-500 text-amber-950 hover:bg-amber-400"
+                : "bg-foreground text-background hover:opacity-90 dark:bg-[#D7FA00] dark:text-[#0D120D] dark:hover:bg-[#c6e600]",
+            )}
           >
-            <Send className="h-4 w-4" />
+            {isInternalNote ? <StickyNote className="h-4 w-4" /> : <Send className="h-4 w-4" />}
           </GatedButton>
         </div>
       )}

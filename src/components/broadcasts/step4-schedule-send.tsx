@@ -15,7 +15,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { ArrowLeft, Send, Loader2, Users, Save, Calendar, Clock } from 'lucide-react';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { toast } from 'sonner';
 
 interface AudienceConfig {
   type: string;
@@ -58,11 +58,12 @@ export function Step4ScheduleSend({
       setLoadingReach(true);
       try {
         const supabase = createClient();
+        const isMarketing = template.category === 'Marketing';
 
         if (audience.type === 'all') {
-          const { count } = await supabase
-            .from('contacts')
-            .select('*', { count: 'exact', head: true });
+          let q = supabase.from('contacts').select('*', { count: 'exact', head: true });
+          if (isMarketing) q = q.neq('marketing_opt_in_status', 'opted_out');
+          const { count } = await q;
           setEstimatedReach(count ?? 0);
         } else if (audience.type === 'tags' && audience.tagIds && audience.tagIds.length > 0) {
           const { data: contactTags } = await supabase
@@ -70,8 +71,17 @@ export function Step4ScheduleSend({
             .select('contact_id')
             .in('tag_id', audience.tagIds);
 
-          const uniqueIds = new Set((contactTags ?? []).map((ct) => ct.contact_id));
-          setEstimatedReach(uniqueIds.size);
+          const uniqueIds = [...new Set((contactTags ?? []).map((ct) => ct.contact_id))];
+          if (uniqueIds.length > 0 && isMarketing) {
+            const { count } = await supabase
+              .from('contacts')
+              .select('*', { count: 'exact', head: true })
+              .in('id', uniqueIds)
+              .neq('marketing_opt_in_status', 'opted_out');
+            setEstimatedReach(count ?? 0);
+          } else {
+            setEstimatedReach(uniqueIds.length);
+          }
         } else if (audience.type === 'csv' && audience.csvContacts) {
           setEstimatedReach(audience.csvContacts.length);
         } else {
@@ -83,7 +93,13 @@ export function Step4ScheduleSend({
     }
 
     calculateReach();
-  }, [audience]);
+  }, [audience, template.category]);
+
+  const localTimezone =
+    typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : 'UTC';
+  const todayDate = new Date().toISOString().slice(0, 10);
 
   const audienceLabel =
     audience.type === 'all'
@@ -146,6 +162,74 @@ export function Step4ScheduleSend({
         </div>
       </div>
 
+      {/* Delivery Timing: Send Now vs Schedule */}
+      <div className="rounded-xl border border-border bg-card/50 p-4 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-sm font-medium text-foreground">Delivery Timing</p>
+            <p className="text-xs text-muted-foreground">
+              Send immediately or schedule delivery ({localTimezone})
+            </p>
+          </div>
+          <div className="inline-flex rounded-lg border border-border bg-muted p-0.5">
+            <button
+              type="button"
+              onClick={() => setIsScheduled(false)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                !isScheduled
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Send Now
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsScheduled(true);
+                if (!scheduleDate) setScheduleDate(todayDate);
+                if (!scheduleTime) setScheduleTime('10:00');
+              }}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                isScheduled
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Schedule
+            </button>
+          </div>
+        </div>
+
+        {isScheduled && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Calendar className="h-3.5 w-3.5" /> Date
+              </label>
+              <Input
+                type="date"
+                min={todayDate}
+                value={scheduleDate}
+                onChange={(e) => setScheduleDate(e.target.value)}
+                className="border-border bg-muted text-foreground"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Clock className="h-3.5 w-3.5" /> Time ({localTimezone})
+              </label>
+              <Input
+                type="time"
+                value={scheduleTime}
+                onChange={(e) => setScheduleTime(e.target.value)}
+                className="border-border bg-muted text-foreground"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Processing overlay */}
       {isProcessing && (
         <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
@@ -199,13 +283,25 @@ export function Step4ScheduleSend({
             }
           >
             <Send className="h-4 w-4" />
-            Send Broadcast
+            {isScheduled ? 'Schedule Broadcast' : 'Send Broadcast'}
           </DialogTrigger>
           <DialogContent className="border-border bg-popover sm:max-w-md">
             <DialogHeader>
-              <DialogTitle className="text-popover-foreground">Confirm Broadcast</DialogTitle>
+              <DialogTitle className="text-popover-foreground">
+                {isScheduled ? 'Confirm Scheduled Broadcast' : 'Confirm Broadcast'}
+              </DialogTitle>
               <DialogDescription className="text-muted-foreground">
-                You are about to send this broadcast to{' '}
+                {isScheduled ? (
+                  <>
+                    You are about to schedule this broadcast for{' '}
+                    <span className="font-medium text-popover-foreground">
+                      {scheduleDate} at {scheduleTime} ({localTimezone})
+                    </span>{' '}
+                    to{' '}
+                  </>
+                ) : (
+                  <>You are about to send this broadcast to{' '}</>
+                )}
                 <span className="font-medium text-popover-foreground">{estimatedReach.toLocaleString()}</span>{' '}
                 contacts using the{' '}
                 <span className="font-medium text-popover-foreground">{template.name}</span> template.
@@ -222,18 +318,27 @@ export function Step4ScheduleSend({
               </Button>
               <Button
                 onClick={() => {
-                  setShowConfirm(false);
-                  if (isScheduled && (!scheduleDate || !scheduleTime)) {
-                    alert("Please select a valid date and time.");
+                  if (isScheduled) {
+                    if (!scheduleDate || !scheduleTime) {
+                      toast.error('Please select a valid date and time.');
+                      return;
+                    }
+                    const scheduledMs = new Date(`${scheduleDate}T${scheduleTime}`).getTime();
+                    if (!Number.isFinite(scheduledMs) || scheduledMs <= Date.now()) {
+                      toast.error('Scheduled time must be in the future.');
+                      return;
+                    }
+                    setShowConfirm(false);
+                    onSend(new Date(scheduledMs).toISOString());
                     return;
                   }
-                  const isoString = isScheduled ? new Date(`${scheduleDate}T${scheduleTime}`).toISOString() : undefined;
-                  onSend(isoString);
+                  setShowConfirm(false);
+                  onSend(undefined);
                 }}
                 className="bg-primary text-primary-foreground hover:bg-primary/90"
               >
                 <Send className="h-4 w-4" />
-                Confirm & Send
+                {isScheduled ? 'Confirm & Schedule' : 'Confirm & Send'}
               </Button>
             </DialogFooter>
           </DialogContent>

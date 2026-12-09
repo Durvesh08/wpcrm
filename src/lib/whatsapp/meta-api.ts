@@ -24,18 +24,87 @@ export interface MetaPhoneInfo {
 }
 
 interface MetaErrorResponse {
-  error?: { message?: string; code?: number; type?: string }
+  error?: {
+    message?: string
+    code?: number
+    error_subcode?: number
+    type?: string
+    fbtrace_id?: string
+  }
+}
+
+export class MetaApiError extends Error {
+  status: number
+  code?: number
+  errorSubcode?: number
+  type?: string
+  fbtraceId?: string
+
+  constructor(
+    message: string,
+    opts: {
+      status: number
+      code?: number
+      errorSubcode?: number
+      type?: string
+      fbtraceId?: string
+    },
+  ) {
+    super(message)
+    this.name = 'MetaApiError'
+    this.status = opts.status
+    this.code = opts.code
+    this.errorSubcode = opts.errorSubcode
+    this.type = opts.type
+    this.fbtraceId = opts.fbtraceId
+  }
+}
+
+export function isMetaRateLimitError(err: unknown): boolean {
+  if (err instanceof MetaApiError) {
+    return err.status === 429 || err.code === 130429 || err.code === 131057
+  }
+  return false
+}
+
+export function isOutsideWindowMetaError(err: unknown): boolean {
+  return err instanceof MetaApiError && err.code === 131047
+}
+
+export function isMarketingCooldownMetaError(err: unknown): boolean {
+  return err instanceof MetaApiError && err.code === 131049
+}
+
+export function extractMetaErrorCode(err: unknown): string | null {
+  if (err instanceof MetaApiError && typeof err.code === 'number') {
+    return String(err.code)
+  }
+  return null
 }
 
 async function throwMetaError(response: Response, fallback: string): Promise<never> {
   let message = fallback
+  let code: number | undefined
+  let errorSubcode: number | undefined
+  let type: string | undefined
+  let fbtraceId: string | undefined
   try {
     const data = (await response.json()) as MetaErrorResponse
     if (data.error?.message) message = data.error.message
+    if (typeof data.error?.code === 'number') code = data.error.code
+    if (typeof data.error?.error_subcode === 'number') errorSubcode = data.error.error_subcode
+    if (data.error?.type) type = data.error.type
+    if (data.error?.fbtrace_id) fbtraceId = data.error.fbtrace_id
   } catch {
     // response body wasn't JSON — keep the fallback
   }
-  throw new Error(message)
+  throw new MetaApiError(message, {
+    status: response.status,
+    code,
+    errorSubcode,
+    type,
+    fbtraceId,
+  })
 }
 
 // ============================================================
@@ -980,6 +1049,86 @@ function validateInteractiveHeaderFooter(
       `Interactive footerText exceeds ${INTERACTIVE_LIMITS.footerMaxLength} chars.`
     )
   }
+}
+
+export interface SendInteractiveCtaUrlArgs {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  bodyText: string
+  displayText: string
+  url: string
+  headerText?: string
+  footerText?: string
+  contextMessageId?: string
+}
+
+/**
+ * Send a WhatsApp interactive CTA URL button message (`interactive.type = 'cta_url'`).
+ * Useful for payment links, checkout URLs, and appointment scheduling links inside CSW.
+ */
+export async function sendInteractiveCtaUrl(
+  args: SendInteractiveCtaUrlArgs
+): Promise<MetaSendResult> {
+  const {
+    phoneNumberId,
+    accessToken,
+    to,
+    bodyText,
+    displayText,
+    url: ctaUrl,
+    headerText,
+    footerText,
+    contextMessageId,
+  } = args
+  validateInteractiveBody(bodyText)
+  validateInteractiveHeaderFooter(headerText, footerText)
+  if (!displayText || displayText.length > INTERACTIVE_LIMITS.buttonTitleMaxLength) {
+    throw new Error(
+      `CTA URL displayText must be 1-${INTERACTIVE_LIMITS.buttonTitleMaxLength} chars.`
+    )
+  }
+  if (!/^https?:\/\//i.test(ctaUrl)) {
+    throw new Error('CTA URL must start with http:// or https://.')
+  }
+
+  const interactive: Record<string, unknown> = {
+    type: 'cta_url',
+    body: { text: bodyText },
+    action: {
+      name: 'cta_url',
+      parameters: {
+        display_text: displayText,
+        url: ctaUrl,
+      },
+    },
+  }
+  if (headerText) interactive.header = { type: 'text', text: headerText }
+  if (footerText) interactive.footer = { text: footerText }
+
+  const body: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive,
+  }
+  if (contextMessageId) body.context = { message_id: contextMessageId }
+
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = await response.json()
+  return { messageId: data.messages[0].id }
 }
 
 // ============================================================

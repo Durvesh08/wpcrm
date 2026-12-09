@@ -3,6 +3,12 @@ import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
+import { assignConversation } from '@/lib/routing/assign'
+import {
+  FEP_DURATION_MS,
+  extensionForMediaMime,
+  parseOptComplianceCommand,
+} from '@/lib/whatsapp/compliance'
 import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe'
 import { verifyMetaWebhookSignature } from '@/lib/whatsapp/webhook-signature'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
@@ -36,6 +42,7 @@ function supabaseAdmin() {
 interface WhatsAppMessage {
   id: string
   from: string
+  from_user_id?: string
   timestamp: string
   type: string
   text?: { body: string }
@@ -46,6 +53,7 @@ interface WhatsAppMessage {
   sticker?: { id: string; mime_type: string }
   location?: { latitude: number; longitude: number; name?: string; address?: string }
   reaction?: { message_id: string; emoji: string }
+  referral?: { source_type?: string; source_id?: string; source_url?: string }
   /**
    * Set when the customer taps a button or list row on an interactive
    * message we sent. `button_reply.id` / `list_reply.id` is whatever id
@@ -71,15 +79,30 @@ interface WhatsAppWebhookEntry {
         phone_number_id: string
       }
       contacts?: Array<{
-        profile: { name: string }
-        wa_id: string
+        profile?: { name?: string }
+        wa_id?: string
+        user_id?: string
       }>
       messages?: WhatsAppMessage[]
+      user_preferences?: Array<{
+        wa_id?: string
+        user_id?: string
+        detail?: string
+        category?: string
+        value?: string
+        timestamp?: string
+      }>
       statuses?: Array<{
         id: string
         status: string
         timestamp: string
         recipient_id: string
+        errors?: Array<{
+          code?: number
+          title?: string
+          message?: string
+          error_data?: { details?: string }
+        }>
       }>
     }
     field: string
@@ -234,24 +257,9 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       }
 
       const value = change.value
+      const phoneNumberId = value?.metadata?.phone_number_id
+      if (!phoneNumberId) continue
 
-      // Handle status updates
-      if (value.statuses) {
-        for (const status of value.statuses) {
-          await handleStatusUpdate(status)
-        }
-      }
-
-      // Handle incoming messages
-      if (!value.messages || !value.contacts) continue
-
-      const phoneNumberId = value.metadata.phone_number_id
-
-      // Find user's config by phone_number_id. `.single()` returns
-      // PGRST116 for both 0 rows AND ≥2 rows — distinguish them so
-      // operators see the real cause in logs. ≥2 rows shouldn't happen
-      // post-migration 013 (UNIQUE constraint), but a row created
-      // before the constraint, or a race, would still surface here.
       const { data: configRows, error: configError } = await supabaseAdmin()
         .from('whatsapp_config')
         .select('*')
@@ -283,6 +291,65 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       }
 
       const config = configRows[0]
+      const accountId = config.account_id as string
+
+      // Opportunistically cache Meta's display phone number for widget redirects
+      const rawDisplayPhone = value.metadata?.display_phone_number
+      const cleanedDisplayPhone = rawDisplayPhone ? normalizePhone(rawDisplayPhone) : null
+      if (cleanedDisplayPhone && config.display_phone_number !== cleanedDisplayPhone) {
+        await supabaseAdmin()
+          .from('whatsapp_config')
+          .update({ display_phone_number: cleanedDisplayPhone })
+          .eq('id', config.id)
+      }
+
+      // Handle Meta marketing preference / opt-out events when delivered
+      if (Array.isArray(value.user_preferences)) {
+        for (const pref of value.user_preferences) {
+          if (pref.category === 'marketing_messages' && (pref.wa_id || pref.user_id)) {
+            const optedOut = pref.value === 'stop'
+            const nextStatus = optedOut ? 'opted_out' : pref.value === 'resume' ? 'opted_in' : null
+            if (!nextStatus) continue
+            let targetContact = null
+            if (pref.wa_id) {
+              targetContact = await findExistingContact(
+                supabaseAdmin(),
+                accountId,
+                normalizePhone(pref.wa_id),
+              )
+            }
+            if (!targetContact && pref.user_id) {
+              const { data: byBsuid } = await supabaseAdmin()
+                .from('contacts')
+                .select('*')
+                .eq('account_id', accountId)
+                .eq('bsuid', pref.user_id)
+                .maybeSingle()
+              targetContact = byBsuid
+            }
+            if (targetContact) {
+              await supabaseAdmin()
+                .from('contacts')
+                .update({
+                  marketing_opt_in_status: nextStatus,
+                  opted_out_at: optedOut ? new Date().toISOString() : null,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', targetContact.id)
+            }
+          }
+        }
+      }
+
+      // Handle status updates (scoped to this WABA's accountId)
+      if (value.statuses) {
+        for (const status of value.statuses) {
+          await handleStatusUpdate(status, accountId)
+        }
+      }
+
+      // Handle incoming messages
+      if (!value.messages || !value.contacts) continue
 
       const decryptedAccessToken = decrypt(config.access_token)
 
@@ -293,12 +360,7 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
         await processMessage(
           message,
           contact,
-          // Tenancy — drives every contact / conversation lookup
-          // and the engines' active-row dispatch.
-          config.account_id,
-          // Audit / sender-of-record — used as the user_id on row
-          // inserts that need it for NOT NULL FK compliance. Always
-          // the admin who saved the WhatsApp config.
+          accountId,
           config.user_id,
           decryptedAccessToken
         )
@@ -349,54 +411,62 @@ function isValidStatusTransition(current: string, incoming: string): boolean {
   return ii > ci
 }
 
-async function handleStatusUpdate(status: {
-  id: string
-  status: string
-  timestamp: string
-  recipient_id: string
-}) {
-  // 1) Mirror onto messages (legacy behavior) — Meta's status values
-  //    already match the CHECK constraint on messages.status. No
-  //    `.select()`: message_id is NOT unique (migration 009 — Meta ids
-  //    repeat across numbers), so this updates 0..N rows and must not
-  //    assume a single row.
-  const { error: msgErr } = await supabaseAdmin()
-    .from('messages')
-    .update({ status: status.status })
-    .eq('message_id', status.id)
+async function handleStatusUpdate(
+  status: {
+    id: string
+    status: string
+    timestamp: string
+    recipient_id: string
+    errors?: Array<{
+      code?: number
+      title?: string
+      message?: string
+      error_data?: { details?: string }
+    }>
+  },
+  accountId: string,
+) {
+  const errObj = status.errors?.[0]
+  const errorCode = errObj?.code != null ? String(errObj.code) : null
+  const errorMessage = errObj?.error_data?.details || errObj?.message || errObj?.title || null
+
+  // 1) Monotonic, account-scoped update on messages (prevents cross-tenant
+  //    collision and out-of-order delivered -> sent regressions).
+  const { data: rpcRows, error: msgErr } = await supabaseAdmin().rpc('advance_message_status', {
+    p_account_id: accountId,
+    p_wamid: status.id,
+    p_status: status.status,
+    p_error_code: errorCode,
+    p_error_message: errorMessage,
+  })
 
   if (msgErr) {
     console.error('Error updating message status:', msgErr)
   }
 
-  // Webhook fan-out for this status change happens at the END of this
-  // handler (after the broadcast mirror below), so a slow subscriber
-  // endpoint can't delay the broadcast_recipients update.
-
-  // 2) Mirror onto broadcast_recipients via whatsapp_message_id
-  //    (added in migration 003). The aggregate trigger on
-  //    broadcast_recipients re-derives the parent broadcast's
-  //    sent/delivered/read/failed counts automatically.
+  // 2) Mirror onto broadcast_recipients via whatsapp_message_id scoped by accountId.
   const tsIso = new Date(parseInt(status.timestamp) * 1000).toISOString()
 
   const { data: recipient, error: recFetchErr } = await supabaseAdmin()
     .from('broadcast_recipients')
-    .select('id, status')
+    .select('id, status, sent_at, broadcasts!inner(account_id)')
     .eq('whatsapp_message_id', status.id)
+    .eq('broadcasts.account_id', accountId)
     .maybeSingle()
 
   if (recFetchErr) {
     console.error('Error fetching broadcast recipient:', recFetchErr)
   } else if (
     recipient &&
-    // Guard transitions — forward-only on the success ladder, and
-    // `failed` only from pre-delivered states.
     isValidStatusTransition(recipient.status, status.status)
   ) {
     const update: Record<string, unknown> = { status: status.status }
-    if (status.status === 'sent' && !('sent_at' in update)) update.sent_at = tsIso
+    if (status.status === 'sent' && !recipient.sent_at) update.sent_at = tsIso
     if (status.status === 'delivered') update.delivered_at = tsIso
     if (status.status === 'read') update.read_at = tsIso
+    if (status.status === 'failed' && errorMessage) {
+      update.error_message = errorCode ? `[${errorCode}] ${errorMessage}` : errorMessage
+    }
 
     const { error: recUpdateErr } = await supabaseAdmin()
       .from('broadcast_recipients')
@@ -409,31 +479,19 @@ async function handleStatusUpdate(status: {
   }
 
   // 3) Webhook fan-out for messages we store (inbox / API sends).
-  //    Runs last so a slow subscriber can't delay the mirrors above.
-  //    Bounded to one row (message_id isn't unique) purely to resolve
-  //    the owning account for delivery.
-  const { data: msgRow } = await supabaseAdmin()
-    .from('messages')
-    .select('conversation_id, conversations(account_id)')
-    .eq('message_id', status.id)
-    .limit(1)
-    .maybeSingle()
-
-  if (msgRow) {
-    const conv = msgRow.conversations as { account_id: string } | null
-    const accountId = conv?.account_id
-    if (accountId) {
-      await dispatchWebhookEvent(
-        supabaseAdmin(),
-        accountId,
-        'message.status_updated',
-        {
-          whatsapp_message_id: status.id,
-          conversation_id: msgRow.conversation_id,
-          status: status.status,
-        }
-      )
-    }
+  const firstRow = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows
+  if (firstRow?.conversation_id) {
+    await dispatchWebhookEvent(
+      supabaseAdmin(),
+      accountId,
+      'message.status_updated',
+      {
+        whatsapp_message_id: status.id,
+        conversation_id: firstRow.conversation_id,
+        status: status.status,
+        ...(errorCode ? { error_code: errorCode, error_message: errorMessage } : {}),
+      }
+    )
   }
 }
 
@@ -559,29 +617,63 @@ async function handleReaction(
 
 async function processMessage(
   message: WhatsAppMessage,
-  contact: { profile: { name: string }; wa_id: string },
-  // Tenancy. Resolved from the matched whatsapp_config row; every
-  // contact / conversation / message row created downstream is
-  // stamped with this so any member of the account can see it.
+  contact: { profile?: { name?: string }; wa_id?: string; user_id?: string },
   accountId: string,
-  // Sender-of-record for inserts that need a NOT NULL user_id FK
-  // (contacts, conversations). Always the admin who saved the
-  // WhatsApp config; the choice is arbitrary post-017 but stable.
   configOwnerUserId: string,
   accessToken: string
 ) {
-  const senderPhone = normalizePhone(message.from)
-  const contactName = contact.profile.name
+  // Fast webhook-retry dedup before running any DB writes or media downloads.
+  if (message.type !== 'reaction' && message.id) {
+    const { data: duplicateMsg } = await supabaseAdmin()
+      .from('messages')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('message_id', message.id)
+      .limit(1)
+      .maybeSingle()
+    if (duplicateMsg) {
+      return
+    }
+  }
+
+  const senderPhone = normalizePhone(message.from || contact.wa_id || '')
+  const senderBsuid = message.from_user_id || contact.user_id || null
+  const contactName = contact.profile?.name || senderPhone || senderBsuid || 'Unknown'
+
+  if (!senderPhone && !senderBsuid) return
 
   // Find or create contact
   const contactOutcome = await findOrCreateContact(
     accountId,
     configOwnerUserId,
-    senderPhone,
-    contactName
+    senderPhone || `bsuid:${senderBsuid}`,
+    contactName,
+    senderBsuid
   )
   if (!contactOutcome) return
   const contactRecord = contactOutcome.contact
+
+  const optCommand =
+    message.type === 'text' ? parseOptComplianceCommand(message.text?.body) : null
+  if (optCommand === 'opt_out') {
+    await supabaseAdmin()
+      .from('contacts')
+      .update({
+        marketing_opt_in_status: 'opted_out',
+        opted_out_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', contactRecord.id)
+  } else if (optCommand === 'opt_in') {
+    await supabaseAdmin()
+      .from('contacts')
+      .update({
+        marketing_opt_in_status: 'opted_in',
+        opted_out_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', contactRecord.id)
+  }
 
   // Find or create conversation
   const convResult = await findOrCreateConversation(
@@ -592,10 +684,28 @@ async function processMessage(
   if (!convResult) return
   const conversation = convResult.conversation
 
+  if (optCommand) {
+    await supabaseAdmin().from('conversation_events').insert({
+      account_id: accountId,
+      conversation_id: conversation.id,
+      event_type: optCommand === 'opt_out' ? 'contact_opted_out' : 'contact_opted_in',
+      payload: { keyword: message.text?.body ?? optCommand },
+    })
+  }
+
+  // Trigger routing assignment + SLA stamping on every inbound customer message
+  const isReopened =
+    !convResult.created &&
+    (conversation.status === 'closed' || conversation.status === 'snoozed')
+  await assignConversation(supabaseAdmin(), {
+    accountId,
+    conversationId: conversation.id,
+    contactId: contactRecord.id,
+    isReopen: isReopened,
+  }).catch((err: unknown) => console.error('[routing] inbound assign failed:', err))
+
   // Emit conversation.created as soon as the thread is opened — BEFORE
-  // the reaction short-circuit below — so a conversation first opened by
-  // a reaction still fires the event, and a subscriber always sees the
-  // thread open before its first message.received.
+  // the reaction short-circuit below.
   if (convResult.created) {
     await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
       conversation_id: conversation.id,
@@ -603,17 +713,14 @@ async function processMessage(
     })
   }
 
-  // Reactions short-circuit here — they aren't messages. We never insert
-  // into `messages`, never bump unread_count, never update last_message_text.
-  // Done before parseMessageContent so the media-URL fetch is skipped.
   if (message.type === 'reaction') {
     await handleReaction(message, conversation.id, contactRecord.id)
     return
   }
 
-  // Parse message content based on type
+  // Parse message content and durably mirror media into Supabase Storage
   const { contentText, mediaUrl, mediaType, interactiveReplyId } =
-    await parseMessageContent(message, accessToken)
+    await parseMessageContent(message, accessToken, accountId)
 
   // Resolve swipe-reply context if present. A missing parent is fine —
   // we just store NULL and the UI renders the message without a quote.
@@ -666,7 +773,12 @@ async function processMessage(
     .eq('sender_type', 'customer')
   const isFirstInboundMessage = (priorCustomerMsgCount ?? 0) === 0
 
+  const msgTimestampIso = Number.isFinite(parseInt(message.timestamp, 10))
+    ? new Date(parseInt(message.timestamp, 10) * 1000).toISOString()
+    : new Date().toISOString()
+
   const { error: msgError } = await supabaseAdmin().from('messages').insert({
+    account_id: accountId,
     conversation_id: conversation.id,
     sender_type: 'customer',
     content_type: contentType,
@@ -674,32 +786,51 @@ async function processMessage(
     media_url: mediaUrl,
     message_id: message.id,
     status: 'delivered',
-    created_at: new Date(parseInt(message.timestamp) * 1000).toISOString(),
+    created_at: msgTimestampIso,
     reply_to_message_id: replyToInternalId,
-    // Only populated for content_type='interactive'. Migration 010 added
-    // the column; null for every other content_type so existing inserts
-    // behave identically.
     interactive_reply_id: interactiveReplyId,
   })
 
   if (msgError) {
+    // Unique constraint on (account_id, message_id) catches Meta webhook retries cleanly.
+    if (msgError.code === '23505') {
+      return
+    }
     console.error('Error inserting message:', msgError)
     return
   }
 
-  // Update conversation
+  // Update conversation atomically (unread_count + CSW + reopen closed/snoozed threads).
+  const nowIso = new Date().toISOString()
+  const wasClosedOrSnoozed = conversation.status === 'closed' || conversation.status === 'snoozed'
+  const convUpdate: Record<string, unknown> = {
+    last_message_text: contentText || `[${message.type}]`,
+    last_message_at: nowIso,
+    last_customer_message_at: msgTimestampIso,
+    updated_at: nowIso,
+  }
+  if (wasClosedOrSnoozed) {
+    convUpdate.status = 'open'
+    convUpdate.snoozed_until = null
+  }
+  if (message.referral?.source_type === 'ad') {
+    convUpdate.free_entry_point_expires_at = new Date(Date.now() + FEP_DURATION_MS).toISOString()
+  }
+
   const { error: convError } = await supabaseAdmin()
     .from('conversations')
-    .update({
-      last_message_text: contentText || `[${message.type}]`,
-      last_message_at: new Date().toISOString(),
-      unread_count: (conversation.unread_count || 0) + 1,
-      updated_at: new Date().toISOString(),
-    })
+    .update(convUpdate)
     .eq('id', conversation.id)
 
   if (convError) {
     console.error('Error updating conversation:', convError)
+  }
+
+  const { error: unreadErr } = await supabaseAdmin().rpc('increment_conversation_unread', {
+    p_conversation_id: conversation.id,
+  })
+  if (unreadErr) {
+    console.error('Error incrementing unread_count:', unreadErr.message)
   }
 
   // If this contact was a recent broadcast recipient, flag the reply
@@ -773,8 +904,9 @@ async function processMessage(
   // listens to only one trigger runs only when that trigger matches.
   if (contactOutcome.wasCreated) automationTriggers.unshift('new_contact_created')
   if (isFirstInboundMessage) automationTriggers.unshift('first_inbound_message')
+  // Await automation and push dispatches inside after() so Vercel doesn't kill them mid-flight.
   for (const triggerType of automationTriggers) {
-    runAutomationsForTrigger({
+    await runAutomationsForTrigger({
       accountId,
       triggerType,
       contactId: contactRecord.id,
@@ -785,7 +917,7 @@ async function processMessage(
     }).catch((err) => console.error('[automations] dispatch failed:', err))
   }
 
-  sendAccountPushNotification(supabaseAdmin(), {
+  await sendAccountPushNotification(supabaseAdmin(), {
     accountId,
     conversationId: conversation.id,
     title: contactRecord.name || contactName || senderPhone,
@@ -824,29 +956,53 @@ async function processMessage(
 
 async function parseMessageContent(
   message: WhatsAppMessage,
-  accessToken: string
+  accessToken: string,
+  accountId: string
 ): Promise<{
   contentText: string | null
   mediaUrl: string | null
   mediaType: string | null
-  /**
-   * For interactive button / list replies: the stable id of the tapped
-   * option (whatever we put on the button when sending). Used by the
-   * Flows engine to advance the per-contact run; persisted to
-   * `messages.interactive_reply_id` so the inbox bubble can render the
-   * tap with the right affordance. Null for everything else.
-   */
   interactiveReplyId: string | null
 }> {
-  // getMediaUrl signature is (mediaId, accessToken) — earlier code had
-  // the args swapped, so every verification hit an invalid Meta URL and
-  // fell through to the catch block, leaving mediaUrl as null. That's
-  // why images showed up as empty bubbles in the inbox.
+  // Download inbound Meta media immediately (Meta URLs expire after ~5 min)
+  // and upload into the workspace's chat-media folder so attachments never rot.
+  // Falls back cleanly to `/api/whatsapp/media/${mediaId}` if storage rejects
+  // an exotic MIME type or size.
   const verifyAndBuildUrl = async (
     mediaId: string
   ): Promise<string | null> => {
     try {
-      await getMediaUrl({ mediaId, accessToken })
+      const { url, mimeType } = await getMediaUrl({ mediaId, accessToken })
+      try {
+        const { buffer, contentType } = await downloadMedia({
+          downloadUrl: url,
+          accessToken,
+        })
+        const resolvedMime = (contentType || mimeType || 'application/octet-stream')
+          .split(';')[0]
+          .trim()
+        const ext = extensionForMediaMime(resolvedMime)
+        const storagePath = `${accountId}/inbound/${mediaId}.${ext}`
+        const { error: uploadErr } = await supabaseAdmin()
+          .storage
+          .from('chat-media')
+          .upload(storagePath, buffer, {
+            contentType: resolvedMime,
+            upsert: true,
+          })
+        if (!uploadErr) {
+          const { data: pub } = supabaseAdmin()
+            .storage
+            .from('chat-media')
+            .getPublicUrl(storagePath)
+          if (pub?.publicUrl) return pub.publicUrl
+        }
+      } catch (rehostErr) {
+        console.warn(
+          `[webhook] media rehost fallback for ${mediaId}:`,
+          rehostErr instanceof Error ? rehostErr.message : rehostErr
+        )
+      }
       return `/api/whatsapp/media/${mediaId}`
     } catch (error) {
       console.error(
@@ -981,35 +1137,44 @@ async function findOrCreateContact(
   accountId: string,
   configOwnerUserId: string,
   phone: string,
-  name: string
+  name: string,
+  bsuid?: string | null
 ): Promise<ContactOutcome | null> {
-  // Find an existing contact for this account by phone. The shared
-  // helper pre-filters in SQL by the last-8-digit suffix (so we don't
-  // pull every contact on every inbound message) then applies the
-  // strict `phonesMatch` in JS on the small candidate set. The same
-  // helper backs the manual contact form and CSV import, so all three
-  // paths agree on what "same number" means (issue #212).
-  const existingContact = await findExistingContact(
+  let existingContact = await findExistingContact(
     supabaseAdmin(),
     accountId,
     phone,
   )
 
+  if (!existingContact && bsuid) {
+    const { data: byBsuid } = await supabaseAdmin()
+      .from('contacts')
+      .select('*')
+      .eq('account_id', accountId)
+      .eq('bsuid', bsuid)
+      .maybeSingle()
+    existingContact = byBsuid
+  }
+
   if (existingContact) {
-    // Update name if it changed
-    if (name && name !== existingContact.name) {
+    const patch: Record<string, unknown> = {}
+    if (name && name !== existingContact.name && name !== phone) {
+      patch.name = name
+    }
+    if (bsuid && existingContact.bsuid !== bsuid) {
+      patch.bsuid = bsuid
+    }
+    if (Object.keys(patch).length > 0) {
+      patch.updated_at = new Date().toISOString()
       await supabaseAdmin()
         .from('contacts')
-        .update({ name, updated_at: new Date().toISOString() })
+        .update(patch)
         .eq('id', existingContact.id)
+      Object.assign(existingContact, patch)
     }
     return { contact: existingContact, wasCreated: false }
   }
 
-  // Create new contact. account_id is the tenancy column;
-  // user_id is the NOT NULL FK audit column (no inbound message
-  // has a single "user who created" it — we attribute to the
-  // WhatsApp config owner as a stable default).
   const { data: newContact, error: createError } = await supabaseAdmin()
     .from('contacts')
     .insert({
@@ -1017,15 +1182,12 @@ async function findOrCreateContact(
       user_id: configOwnerUserId,
       phone,
       name: name || phone,
+      ...(bsuid ? { bsuid } : {}),
     })
     .select()
     .single()
 
   if (createError) {
-    // Lost a race: a concurrent inbound delivery (or another path)
-    // created this contact between our lookup and insert, and the
-    // unique index (migration 022) rejected the duplicate. Re-resolve
-    // the existing row instead of dropping the message.
     if (isUniqueViolation(createError)) {
       const raced = await findExistingContact(supabaseAdmin(), accountId, phone)
       if (raced) return { contact: raced, wasCreated: false }

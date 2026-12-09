@@ -13,7 +13,7 @@ import type { AiProvider } from './types'
 export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
-  gemini: 'gemini-3.6-flash',
+  gemini: 'gemini-2.5-flash',
 }
 
 export const AI_PROVIDERS = ['openai', 'anthropic', 'gemini'] as const
@@ -60,6 +60,24 @@ export function aiContextMessageLimit(): number {
  * the user typed. Auto-reply mode additionally teaches the handoff
  * protocol, calendar appointment booking, and automatic lead labeling.
  */
+function formatWorkspaceReferenceTime(nowIso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+      timeZoneName: 'short',
+    }).format(new Date(nowIso))
+  } catch {
+    return nowIso
+  }
+}
+
 export function buildSystemPrompt(args: {
   userPrompt: string | null
   mode: 'draft' | 'auto_reply'
@@ -67,9 +85,14 @@ export function buildSystemPrompt(args: {
   knowledge?: string[]
   /** Optional reference time for booking calculation (defaults to now). */
   referenceTime?: string
+  /** Workspace IANA timezone (e.g. 'Asia/Kolkata', 'America/New_York', 'UTC'). */
+  workspaceTimezone?: string | null
+  /** Optional default reply language when customer language is ambiguous. */
+  preferredLanguage?: string | null
 }): string {
-  const { userPrompt, mode, knowledge, referenceTime } = args
+  const { userPrompt, mode, knowledge, referenceTime, workspaceTimezone, preferredLanguage } = args
   const nowIso = referenceTime || new Date().toISOString()
+  const tz = (workspaceTimezone ?? '').trim() || 'Asia/Kolkata'
 
   const parts: string[] = [
     'You are a customer-messaging assistant for a business that uses a WhatsApp CRM. ' +
@@ -100,7 +123,12 @@ export function buildSystemPrompt(args: {
       '- Always keep tags specific to what the customer actually asked for (e.g. use "Meta Ads" instead of generic "Ads Agency", and "Trading" / "Share Market" instead of generic "Finance").',
     'Calendar & Appointment Booking: You can book calls directly on the team schedule.\n' +
       '- Current reference time (UTC): ' + nowIso + '.\n' +
-      '- Current reference time (Indian Standard Time - IST, UTC+05:30): ' + new Date(new Date(nowIso).getTime() + 5.5 * 3600 * 1000).toISOString().replace('Z', '+05:30') + '.\n' +
+      (tz === 'Asia/Kolkata'
+        ? '- Current reference time (Indian Standard Time - IST, UTC+05:30): ' + new Date(new Date(nowIso).getTime() + 5.5 * 3600 * 1000).toISOString().replace('Z', '+05:30') + '.\n'
+        : `- Current reference time (${tz}): ${formatWorkspaceReferenceTime(nowIso, tz)}.\n`) +
+      (preferredLanguage && preferredLanguage.trim() && preferredLanguage.trim().toLowerCase() !== 'english'
+        ? `- Default reply language: ${preferredLanguage.trim()} (adapt naturally if the customer writes in another language).\n`
+        : '') +
       '- When customer mentions Hindi / Hinglish or relative date/time words:\n' +
       '  * "kal" = tomorrow / next day; "parso" = day after tomorrow; "aaj" = today.\n' +
       '  * "subah" = morning (AM); "dopahar" / "din me" = afternoon (12:00 PM - 3:00 PM); "shaam" = evening (5:00 PM - 8:00 PM); "raat" = night (8:00 PM - 10:00 PM).\n' +

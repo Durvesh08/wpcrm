@@ -40,6 +40,7 @@ interface DealFormProps {
   pipelineId: string;
   stages: PipelineStage[];
   defaultStageId?: string;
+  initialContactId?: string;
   onSaved: () => void;
 }
 
@@ -50,6 +51,7 @@ export function DealForm({
   pipelineId,
   stages,
   defaultStageId,
+  initialContactId,
   onSaved,
 }: DealFormProps) {
   const supabase = createClient();
@@ -96,13 +98,13 @@ export function DealForm({
       setTitle("");
       setValue("");
       setCurrency(defaultCurrency);
-      setContactId("");
+      setContactId(initialContactId || "");
       setStageId(defaultStageId || stages[0]?.id || "");
       setAssignedTo("");
       setExpectedCloseDate("");
       setNotes("");
     }
-  }, [open, deal, defaultStageId, stages, defaultCurrency]);
+  }, [open, deal, defaultStageId, initialContactId, stages, defaultCurrency]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Load supporting data once the sheet is open
@@ -156,6 +158,14 @@ export function DealForm({
     }
     setSaving(true);
 
+    const selectedStage = stages.find((s) => s.id === stageId);
+    const stageName = (selectedStage?.name ?? "").toLowerCase();
+    const derivedStatus: DealStatus = /\bwon\b/.test(stageName)
+      ? "won"
+      : /\blost\b/.test(stageName)
+        ? "lost"
+        : "open";
+
     const payload = {
       title: title.trim(),
       value: parseFloat(value) || 0,
@@ -169,9 +179,13 @@ export function DealForm({
     };
 
     if (deal) {
+      const updatePayload =
+        stageId !== deal.stage_id
+          ? { ...payload, status: derivedStatus, updated_at: new Date().toISOString() }
+          : { ...payload, updated_at: new Date().toISOString() };
       const { error } = await supabase
         .from("deals")
-        .update(payload)
+        .update(updatePayload)
         .eq("id", deal.id);
       if (error) {
         toast.error("Failed to save deal");
@@ -195,7 +209,7 @@ export function DealForm({
       }
       const { error } = await supabase
         .from("deals")
-        .insert({ ...payload, user_id: user.id, account_id: accountId, status: "open" });
+        .insert({ ...payload, user_id: user.id, account_id: accountId, status: derivedStatus });
       if (error) {
         toast.error("Failed to create deal");
         setSaving(false);

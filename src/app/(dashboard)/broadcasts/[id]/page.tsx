@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useAuth } from '@/hooks/use-auth';
+import { formatContactIdentifier, maskPhoneNumber } from '@/lib/auth/phone-mask';
 import { Broadcast, BroadcastRecipient, RecipientStatus } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -125,7 +127,10 @@ const RECIPIENT_STATUSES: readonly RecipientStatus[] = [
  * commas/newlines/quotes round-trip cleanly.
  */
 function toCsv(rows: string[][]): string {
-  const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const escape = (v: string) => {
+    const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   return rows.map((r) => r.map(escape).join(',')).join('\n');
 }
 
@@ -144,6 +149,7 @@ function downloadBlob(filename: string, content: string) {
 export default function BroadcastDetailPage() {
   const params = useParams();
   const router = useRouter();
+  const { canViewRawPhoneNumbers, canExportContacts } = useAuth();
   const broadcastId = params.id as string;
 
   const [broadcast, setBroadcast] = useState<Broadcast | null>(null);
@@ -197,7 +203,7 @@ export default function BroadcastDetailPage() {
   );
 
   function handleExport() {
-    if (!broadcast) return;
+    if (!broadcast || !canExportContacts) return;
     const header = [
       'Contact',
       'Phone',
@@ -221,6 +227,21 @@ export default function BroadcastDetailPage() {
     const csv = toCsv([header, ...rows]);
     const safeName = broadcast.name.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase();
     downloadBlob(`broadcast-${safeName}-${broadcastId.slice(0, 8)}.csv`, csv);
+  }
+
+  async function handleCancelScheduled() {
+    if (!broadcast || broadcast.status !== 'scheduled') return;
+    const supabase = createClient();
+    const { error: updErr } = await supabase
+      .from('broadcasts')
+      .update({ status: 'draft', scheduled_at: null })
+      .eq('id', broadcastId);
+    if (updErr) {
+      toast.error(`Failed to cancel schedule: ${updErr.message}`);
+      return;
+    }
+    setBroadcast({ ...broadcast, status: 'draft', scheduled_at: null as unknown as string });
+    toast.success('Scheduled broadcast cancelled and reverted to draft');
   }
 
   async function handleDelete() {
@@ -329,21 +350,33 @@ export default function BroadcastDetailPage() {
             </Button>
           </div>
         ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={broadcast.status === 'sending'}
-            onClick={() => setConfirmDelete(true)}
-            title={
-              broadcast.status === 'sending'
-                ? 'Cannot delete while a broadcast is actively sending'
-                : 'Delete this broadcast'
-            }
-            className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10 disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </Button>
+          <div className="flex items-center gap-2">
+            {broadcast.status === 'scheduled' && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleCancelScheduled}
+                className="border-amber-500/30 bg-transparent text-amber-400 hover:bg-amber-500/10"
+              >
+                Cancel Schedule
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={broadcast.status === 'sending'}
+              onClick={() => setConfirmDelete(true)}
+              title={
+                broadcast.status === 'sending'
+                  ? 'Cannot delete while a broadcast is actively sending'
+                  : 'Delete this broadcast'
+              }
+              className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10 disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </Button>
+          </div>
         )}
       </div>
 
@@ -444,16 +477,18 @@ export default function BroadcastDetailPage() {
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExport}
-              disabled={recipients.length === 0}
-              className="border-border text-muted-foreground hover:bg-muted"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export CSV
-            </Button>
+            {canExportContacts && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExport}
+                disabled={recipients.length === 0}
+                className="border-border text-muted-foreground hover:bg-muted"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </Button>
+            )}
           </div>
         </div>
 
@@ -485,10 +520,14 @@ export default function BroadcastDetailPage() {
                   return (
                     <TableRow key={recipient.id} className="border-border">
                       <TableCell className="font-medium text-foreground">
-                        {recipient.contact?.name ?? 'Unknown'}
+                        {formatContactIdentifier(
+                          recipient.contact?.name,
+                          recipient.contact?.phone,
+                          canViewRawPhoneNumbers,
+                        )}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {recipient.contact?.phone ?? '-'}
+                      <TableCell className="text-muted-foreground font-mono text-xs">
+                        {maskPhoneNumber(recipient.contact?.phone, canViewRawPhoneNumbers)}
                       </TableCell>
                       <TableCell>
                         <span

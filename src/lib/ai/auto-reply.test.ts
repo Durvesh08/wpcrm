@@ -157,7 +157,13 @@ beforeEach(() => {
   h.state.autoResponders = []
   h.state.claim = true
   h.state.updatePayload = null
+  h.state.contactUpdatePayload = null
+  h.state.conversationUpdatePayload = null
   h.state.rpcCalls = []
+  h.state.reminders = []
+  h.state.notifications = []
+  h.state.tags = []
+  h.state.contactTags = []
   h.loadAiConfig.mockResolvedValue(aiConfig())
   h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
   h.retrieveKnowledge.mockResolvedValue([])
@@ -258,7 +264,12 @@ describe('dispatchInboundToAiReply — handoff', () => {
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
     expect(h.engineSendText).not.toHaveBeenCalled()
-    expect(h.state.updatePayload).toEqual({ ai_autoreply_disabled: true })
+    expect(h.state.updatePayload).toEqual({
+      ai_autoreply_disabled: true,
+      status: 'pending',
+    })
+    expect(h.state.notifications).toHaveLength(1)
+    expect(h.state.notifications[0]).toMatchObject({ type: 'handoff_required' })
     expect(h.state.rpcCalls).toHaveLength(0)
   })
 })

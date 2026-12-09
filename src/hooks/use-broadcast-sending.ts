@@ -4,6 +4,14 @@ import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { Contact, MessageTemplate } from '@/types';
+import {
+  resolveBodyVariables,
+  resolveBroadcastSendParams,
+  type VariableMapping,
+  type VariableType,
+} from '@/lib/whatsapp/broadcast-variables';
+
+export type { VariableMapping, VariableType };
 
 export type CustomFieldOperator = 'is' | 'is_not' | 'contains';
 
@@ -22,29 +30,13 @@ export interface AudienceConfig {
   excludeTagIds?: string[];
 }
 
-/**
- * Variable mapping — each template placeholder (by key, usually "1",
- * "2", …) is resolved at send time. `field` maps to a built-in contact
- * field (name/phone/email/company); `custom_field` maps to a
- * contact_custom_values.value row keyed by the custom_fields.id stored
- * in `value`.
- */
-export type VariableMapping =
-  | { type: 'static'; value: string }
-  | { type: 'field'; value: string }
-  | { type: 'custom_field'; value: string };
+export const resolveVariables = resolveBodyVariables;
 
 interface BroadcastPayload {
   name: string;
   template: MessageTemplate;
   audience: AudienceConfig;
   variables: Record<string, VariableMapping>;
-  /**
-   * Media URL for an IMAGE/VIDEO/DOCUMENT header. Required at send
-   * time for media-header templates — Meta rejects the send without
-   * it. Passed through as `messageParams.headerMediaUrl`; the builder
-   * falls back to the template's stored URL only when this is empty.
-   */
   headerMediaUrl?: string;
   scheduledAt?: string;
 }
@@ -55,15 +47,8 @@ interface UseBroadcastSendingReturn {
   progress: number;
 }
 
-/**
- * Meta rate-limit buffer. 10 per batch + 1 s pause matches the spec
- * and keeps us comfortably under Meta's per-phone-number messaging
- * rate so a large broadcast never trips the upstream limiter.
- */
 const SEND_BATCH_SIZE = 10;
 const SEND_BATCH_DELAY_MS = 1000;
-
-/** `broadcast_recipients` inserts are independent of the send rate. */
 const INSERT_BATCH_SIZE = 200;
 
 function sleep(ms: number) {
@@ -77,46 +62,7 @@ interface BroadcastApiResult {
   error?: string;
 }
 
-/** contactId → (customFieldId → value). */
 type CustomValueIndex = Map<string, Map<string, string>>;
-
-/**
- * Per-contact resolution of custom-field placeholders. Static and
- * built-in-field mappings resolve synchronously; custom fields read
- * from a pre-built index to avoid N+1 queries during the send loop.
- */
-export function resolveVariables(
-  variables: Record<string, VariableMapping>,
-  contact: Contact,
-  customValues?: Map<string, string>,
-): string[] {
-  // Keys are typically "1","2",... — numeric-aware sort keeps
-  // {{1}} before {{10}}.
-  const keys = Object.keys(variables).sort((a, b) => {
-    const an = Number(a);
-    const bn = Number(b);
-    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
-    return a.localeCompare(b);
-  });
-
-  return keys.map((key) => {
-    const v = variables[key];
-    if (v.type === 'static') return v.value;
-
-    if (v.type === 'field') {
-      const fieldMap: Record<string, string | undefined> = {
-        name: contact.name,
-        phone: contact.phone,
-        email: contact.email,
-        company: contact.company,
-      };
-      return fieldMap[v.value] ?? '';
-    }
-
-    // custom_field
-    return customValues?.get(v.value) ?? '';
-  });
-}
 
 /**
  * Bulk-fetch contact_custom_values for a set of contacts. Returns an
@@ -241,11 +187,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
     }
     const phones = [...uniqueByPhone.keys()];
 
-    // Single round-trip lookup of existing contacts by phone.
+    // Single round-trip lookup of existing contacts by phone scoped to workspace account.
     const { data: existing, error: lookupErr } = await supabase
       .from('contacts')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('account_id', accountId)
       .in('phone', phones);
     if (lookupErr) {
       throw new Error(`Failed to look up CSV contacts: ${lookupErr.message}`);
@@ -344,12 +290,31 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
         throw new Error('Your profile is not linked to an account.');
       }
 
-      // ── Step 1: Resolve audience contacts ─────────────────────────
+      // ── Step 1: Resolve audience contacts (exclude opted-out for Marketing) ──
       setProgress(5);
-      const contacts = await resolveAudience(payload.audience);
+      const rawContacts = await resolveAudience(payload.audience);
+      const contacts =
+        payload.template.category === 'Marketing'
+          ? rawContacts.filter((c) => c.marketing_opt_in_status !== 'opted_out')
+          : rawContacts;
 
       if (contacts.length === 0) {
-        throw new Error('No contacts found for this audience.');
+        throw new Error(
+          rawContacts.length > 0
+            ? 'All matching contacts have opted out of marketing messages.'
+            : 'No contacts found for this audience.',
+        );
+      }
+
+      const persistedVariables: Record<string, VariableMapping> = {
+        ...payload.variables,
+      };
+      const cleanHeaderUrl = payload.headerMediaUrl?.trim();
+      if (cleanHeaderUrl) {
+        persistedVariables._header_media_url = {
+          type: 'static',
+          value: cleanHeaderUrl,
+        };
       }
 
       // ── Step 2: Create broadcast row ──────────────────────────────
@@ -362,7 +327,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           name: payload.name,
           template_name: payload.template.name,
           template_language: payload.template.language ?? 'en_US',
-          template_variables: payload.variables,
+          template_variables: persistedVariables,
           audience_filter: {
             type: payload.audience.type,
             tagIds: payload.audience.tagIds,
@@ -387,12 +352,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
         );
       }
 
-      if (payload.scheduledAt) {
-        setProgress(100);
-        return broadcast.id;
-      }
-
-      // ── Step 3: Insert recipient rows ─────────────────────────────
+      // ── Step 3: Materialize recipient rows upfront (even for scheduled) ──
       setProgress(20);
       const recipientRows = contacts.map((contact) => ({
         broadcast_id: broadcast.id,
@@ -406,11 +366,6 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           .from('broadcast_recipients')
           .insert(batch);
         if (recipientError) {
-          // Previous impl logged and marched on — the broadcast then ran
-          // with an incomplete recipient set, so webhook status updates
-          // couldn't find some rows and the aggregate counts drifted.
-          // Flip the broadcast to failed so the user sees the problem
-          // immediately, then throw to abort the send loop.
           await supabase
             .from('broadcasts')
             .update({
@@ -422,6 +377,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             `Failed to insert recipient batch ${i / INSERT_BATCH_SIZE + 1}: ${recipientError.message}`,
           );
         }
+      }
+
+      if (payload.scheduledAt) {
+        setProgress(100);
+        return broadcast.id;
       }
 
       // ── Step 4: Fetch recipients (joined contact) + preload custom values
@@ -466,17 +426,23 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
         const apiRecipients = batch
           .filter((r) => r.contact?.phone)
-          .map((r) => ({
-            phone: r.contact!.phone as string,
-            params: r.contact
-              ? resolveVariables(
-                  payload.variables,
-                  r.contact,
-                  customValueIndex.get(r.contact.id),
-                )
-              : [],
-            ...(messageParams ? { messageParams } : {}),
-          }));
+          .map((r) => {
+            const resolved = resolveBroadcastSendParams(
+              payload.variables,
+              r.contact!,
+              customValueIndex.get(r.contact!.id),
+              isMediaHeader ? headerMediaUrl : undefined,
+            );
+            return {
+              phone: r.contact!.phone as string,
+              params: resolved.body,
+              ...(resolved.messageParams
+                ? { messageParams: resolved.messageParams }
+                : messageParams
+                  ? { messageParams }
+                  : {}),
+            };
+          });
 
         if (apiRecipients.length === 0) continue;
 

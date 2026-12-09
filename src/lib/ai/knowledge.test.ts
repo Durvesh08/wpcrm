@@ -10,6 +10,7 @@ vi.mock('./embeddings', () => ({
 import { retrieveKnowledge, ingestDocument } from './knowledge'
 
 interface FakeState {
+  hybrid: { id: string; content: string }[] | null
   semantic: { id: string; content: string }[]
   fts: { id: string; content: string }[]
   chunkCount: number
@@ -20,6 +21,7 @@ interface FakeState {
 
 function makeDb() {
   const state: FakeState = {
+    hybrid: null,
     semantic: [],
     fts: [],
     chunkCount: 5, // account has a non-empty KB by default
@@ -30,6 +32,11 @@ function makeDb() {
   const db = {
     rpc: (name: string) => {
       state.rpcCalls.push(name)
+      if (name === 'match_ai_knowledge_hybrid') {
+        return state.hybrid
+          ? Promise.resolve({ data: state.hybrid, error: null })
+          : Promise.resolve({ data: null, error: { code: '42883', message: 'not migrated' } })
+      }
       if (name === 'match_ai_knowledge_semantic')
         return Promise.resolve({ data: state.semantic, error: null })
       if (name === 'match_ai_knowledge_fts')
@@ -79,16 +86,27 @@ describe('retrieveKnowledge', () => {
     expect(state.rpcCalls).toEqual([])
   })
 
-  it('uses lexical FTS only when there is no embeddings key', async () => {
+  it('prefers hybrid RRF retrieval when match_ai_knowledge_hybrid returns hits', async () => {
+    const { db, state } = makeDb()
+    state.hybrid = [
+      { id: 'h1', content: 'H1' },
+      { id: 'h2', content: 'H2' },
+    ]
+    const out = await retrieveKnowledge(db, 'acct', { embeddingsApiKey: 'sk-x' }, 'q', 3)
+    expect(out).toEqual(['H1', 'H2'])
+    expect(state.rpcCalls).toEqual(['match_ai_knowledge_hybrid'])
+  })
+
+  it('falls back to lexical FTS only when there is no embeddings key', async () => {
     const { db, state } = makeDb()
     state.fts = [{ id: 'f1', content: 'F1' }]
     const out = await retrieveKnowledge(db, 'acct', { embeddingsApiKey: null }, 'q')
     expect(out).toEqual(['F1'])
-    expect(state.rpcCalls).toEqual(['match_ai_knowledge_fts'])
+    expect(state.rpcCalls).toEqual(['match_ai_knowledge_hybrid', 'match_ai_knowledge_fts'])
     expect(h.embedTexts).not.toHaveBeenCalled()
   })
 
-  it('uses semantic search when an embeddings key is present', async () => {
+  it('uses semantic search fallback when an embeddings key is present', async () => {
     const { db, state } = makeDb()
     state.semantic = [
       { id: 's1', content: 'S1' },
@@ -99,7 +117,7 @@ describe('retrieveKnowledge', () => {
     expect(out).toEqual(['S1', 'S2', 'S3'])
     expect(h.embedTexts).toHaveBeenCalledTimes(1)
     // Enough semantic hits → no FTS top-up.
-    expect(state.rpcCalls).toEqual(['match_ai_knowledge_semantic'])
+    expect(state.rpcCalls).toEqual(['match_ai_knowledge_hybrid', 'match_ai_knowledge_semantic'])
   })
 
   it('tops up with FTS and dedupes when semantic is short', async () => {
@@ -115,6 +133,7 @@ describe('retrieveKnowledge', () => {
     const out = await retrieveKnowledge(db, 'acct', { embeddingsApiKey: 'sk-x' }, 'q', 3)
     expect(out).toEqual(['S1', 'S2', 'F1'])
     expect(state.rpcCalls).toEqual([
+      'match_ai_knowledge_hybrid',
       'match_ai_knowledge_semantic',
       'match_ai_knowledge_fts',
     ])

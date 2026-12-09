@@ -103,35 +103,19 @@ interface ContactWithTags extends Contact {
   tags?: Tag[];
 }
 
+function csvSafeCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const sanitized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${sanitized.replace(/"/g, '""')}"`;
+}
+
 export default function ContactsPage() {
   const router = useRouter();
-  const supabase = createClient();
+  const [supabase] = useState(() => createClient());
   const { canViewRawPhoneNumbers, canExportContacts } = useAuth();
   const canEdit = useCan('send-messages');
   const canEditSettings = useCan('edit-settings');
-
-  const handleExportCsv = () => {
-    if (!canExportContacts) return;
-    const header = ['ID', 'Name', 'Phone', 'Email', 'Lead Stage', 'Lead Score', 'Company'];
-    const rows = contacts.map(c => [
-      c.id,
-      `"${(c.name || '').replace(/"/g, '""')}"`,
-      `"${c.phone || ''}"`,
-      `"${c.email || ''}"`,
-      `"${c.lead_stage || ''}"`,
-      c.lead_score ?? '',
-      `"${(c.company || '').replace(/"/g, '""')}"`
-    ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [header.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `contacts_export_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success('Contacts exported successfully');
-  };
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   const [contacts, setContacts] = useState<ContactWithTags[]>([]);
   const [loading, setLoading] = useState(true);
@@ -140,6 +124,79 @@ export default function ContactsPage() {
   const [totalCount, setTotalCount] = useState(0);
   // Tag filter — contacts shown must have ANY of these tags (OR).
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+
+  const handleExportCsv = async () => {
+    if (!canExportContacts || exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      const exportRows: Contact[] = [];
+      const batchSize = 500;
+      const term = search.trim();
+
+      for (let offset = 0; ; offset += batchSize) {
+        if (selectedTagIds.length > 0) {
+          const { data, error } = await supabase.rpc('filter_contacts_by_tags', {
+            p_tag_ids: selectedTagIds,
+            p_search: term || null,
+            p_limit: batchSize,
+            p_offset: offset,
+          });
+          if (error) throw error;
+          const chunk = ((data ?? []) as { contact: Contact }[]).map((r) => r.contact);
+          exportRows.push(...chunk);
+          if (chunk.length < batchSize) break;
+        } else {
+          let query = supabase
+            .from('contacts')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(offset, offset + batchSize - 1);
+          if (term) {
+            const like = `%${term}%`;
+            query = query.or(`name.ilike.${like},phone.ilike.${like},email.ilike.${like}`);
+          }
+          const { data, error } = await query;
+          if (error) throw error;
+          const chunk = (data ?? []) as Contact[];
+          exportRows.push(...chunk);
+          if (chunk.length < batchSize) break;
+        }
+      }
+
+      const header = ['ID', 'Name', 'Phone', 'Email', 'Lead Stage', 'Lead Score', 'Company'];
+      const lines = [
+        header.join(','),
+        ...exportRows.map((c) =>
+          [
+            csvSafeCell(c.id),
+            csvSafeCell(c.name || ''),
+            csvSafeCell(maskPhoneNumber(c.phone, canViewRawPhoneNumbers)),
+            csvSafeCell(c.email || ''),
+            csvSafeCell(c.lead_stage || ''),
+            c.lead_score ?? '',
+            csvSafeCell(c.company || ''),
+          ].join(',')
+        ),
+      ];
+
+      const blob = new Blob(['\ufeff' + lines.join('\n')], {
+        type: 'text/csv;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `contacts_export_${new Date().toISOString().split('T')[0]}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${exportRows.length} contacts`);
+    } catch {
+      toast.error('Failed to export contacts CSV');
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -272,17 +329,28 @@ export default function ContactsPage() {
     setLoading(false);
   }, [supabase, page, search, selectedTagIds, tagsMap]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const cid = params.get('contactId');
+    const q = params.get('search');
+    queueMicrotask(() => {
+      if (q) setSearch(q);
+      if (cid) {
+        setDetailContactId(cid);
+        setDetailOpen(true);
+      }
+    });
+  }, []);
+
   // Load-once-on-mount-ish data fetches. Each setter inside runs
   // inside an async promise completion (Supabase await), not
   // synchronously in the effect body, so the cascade the lint rule
   // warns about doesn't apply here.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchTags();
   }, [fetchTags]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchContacts();
   }, [fetchContacts]);
 

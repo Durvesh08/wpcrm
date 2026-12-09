@@ -12,7 +12,22 @@ export interface MetricsBundle {
   newContactsToday: MetricDelta
   openDealsValue: number
   openDealsCount: number
+  wonDealsCount?: number
+  wonDealsValue?: number
   messagesSentToday: MetricDelta
+}
+
+export interface DashboardHealthSummary {
+  unreadConversations: number
+  slaBreachedCount: number
+  whatsappConnected: boolean
+  whatsappVerifiedName: string | null
+}
+
+export interface DashboardAnalyticsBundle {
+  metrics: MetricsBundle
+  pipelineDonut: PipelineDonutData
+  health: DashboardHealthSummary
 }
 
 export interface ConversationsSeriesPoint {

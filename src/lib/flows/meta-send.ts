@@ -121,6 +121,7 @@ export async function engineSendText(
   }
 
   const { error: msgErr } = await db.from('messages').insert({
+    account_id: args.accountId,
     conversation_id: args.conversationId,
     sender_type: 'bot',
     content_type: 'text',
@@ -238,10 +239,12 @@ export async function engineSendMedia(
   // list preview shows something meaningful when the user glances at it.
   const preview = args.caption?.trim() || `[${args.kind}]`
   const { error: msgErr } = await db.from('messages').insert({
+    account_id: args.accountId,
     conversation_id: args.conversationId,
     sender_type: 'bot',
     content_type: args.kind,
     content_text: args.caption ?? null,
+    media_url: args.link,
     message_id: waMessageId,
     status: 'sent',
   })
@@ -410,6 +413,7 @@ async function sendInteractiveViaMeta(
   // for the customer's tap on this message, populated by the webhook
   // when their reply arrives.
   const { error: msgErr } = await db.from('messages').insert({
+    account_id: input.accountId,
     conversation_id: input.conversationId,
     sender_type: 'bot',
     content_type: 'interactive',

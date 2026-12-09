@@ -12,14 +12,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  extractTemplateVariables,
+  type VariableMapping,
+  type VariableType,
+} from '@/lib/whatsapp/broadcast-variables';
 import { ArrowLeft, ArrowRight, Eye, ImageIcon, Loader2 } from 'lucide-react';
-
-type VariableType = 'static' | 'field' | 'custom_field';
-
-interface VariableMapping {
-  type: VariableType;
-  value: string;
-}
 
 interface Step3Props {
   template: MessageTemplate;
@@ -127,11 +125,10 @@ export function Step3Personalize({
     };
   }, []);
 
-  const placeholders = useMemo(() => {
-    const matches = template.body_text.match(/\{\{(\d+)\}\}/g);
-    if (!matches) return [];
-    return [...new Set(matches)].sort();
-  }, [template.body_text]);
+  const variableDefs = useMemo(
+    () => extractTemplateVariables(template),
+    [template],
+  );
 
   // Templates with an IMAGE/VIDEO/DOCUMENT header need a media URL at
   // send time — Meta requires the media component on every delivery and
@@ -168,15 +165,14 @@ export function Step3Personalize({
    */
   const unmappedKeys = useMemo(() => {
     const missing: string[] = [];
-    for (const placeholder of placeholders) {
-      const key = placeholder.replace(/^\{\{|\}\}$/g, '');
-      const mapping = variables[key];
+    for (const def of variableDefs) {
+      const mapping = variables[def.key];
       if (!mapping || !mapping.value?.trim()) {
-        missing.push(placeholder);
+        missing.push(def.label);
       }
     }
     return missing;
-  }, [placeholders, variables]);
+  }, [variableDefs, variables]);
 
   function updateVariable(key: string, patch: Partial<VariableMapping>) {
     const current = variables[key] ?? { type: 'static' as VariableType, value: '' };
@@ -196,34 +192,34 @@ export function Step3Personalize({
       ? firstContactCustomValues
       : new Map<string, string>();
 
-    let text = template.body_text;
-    for (const placeholder of placeholders) {
-      const key = placeholder.replace(/^\{\{|\}\}$/g, '');
-      const mapping = variables[key];
-      let replacement = placeholder;
-
-      if (mapping) {
-        if (mapping.type === 'static' && mapping.value) {
-          replacement = mapping.value;
-        } else if (mapping.type === 'field' && mapping.value) {
-          const fieldMap: Record<string, string | undefined> = {
-            name: contact.name,
-            phone: contact.phone,
-            email: contact.email,
-            company: contact.company,
-          };
-          replacement = fieldMap[mapping.value] ?? placeholder;
-        } else if (mapping.type === 'custom_field' && mapping.value) {
-          replacement = customValues.get(mapping.value) || placeholder;
-        }
+    const resolveDef = (defKey: string, fallbackToken: string): string => {
+      const mapping = variables[defKey];
+      if (!mapping) return fallbackToken;
+      if (mapping.type === 'static' && mapping.value) return mapping.value;
+      if (mapping.type === 'field' && mapping.value) {
+        const fieldMap: Record<string, string | undefined> = {
+          name: contact.name,
+          phone: contact.phone,
+          email: contact.email,
+          company: contact.company,
+        };
+        return fieldMap[mapping.value] ?? fallbackToken;
       }
-      text = text.replaceAll(placeholder, replacement);
+      if (mapping.type === 'custom_field' && mapping.value) {
+        return customValues.get(mapping.value) || fallbackToken;
+      }
+      return fallbackToken;
+    };
+
+    let text = template.body_text;
+    for (const def of variableDefs.filter((d) => d.section === 'body')) {
+      text = text.replaceAll(def.placeholder, resolveDef(def.key, def.placeholder));
     }
     return text;
   }, [
     template.body_text,
     variables,
-    placeholders,
+    variableDefs,
     firstContact,
     firstContactCustomValues,
   ]);
@@ -291,27 +287,28 @@ export function Step3Personalize({
         </div>
       )}
 
-      {placeholders.length === 0 && !mediaHeaderType ? (
+      {variableDefs.length === 0 && !mediaHeaderType ? (
         <div className="rounded-xl border border-border bg-card/50 p-6 text-center">
           <p className="text-sm text-muted-foreground">
             This template has no variables to personalize.
           </p>
         </div>
-      ) : placeholders.length === 0 ? null : (
+      ) : variableDefs.length === 0 ? null : (
         <div className="space-y-4">
-          {placeholders.map((placeholder) => {
-            const key = placeholder.replace(/^\{\{|\}\}$/g, '');
+          {variableDefs.map((def) => {
+            const key = def.key;
             const mapping = variables[key] ?? { type: 'static', value: '' };
 
             return (
               <div
-                key={placeholder}
+                key={key}
                 className="rounded-xl border border-border bg-card/50 p-4"
               >
                 <div className="mb-3 flex items-center gap-2">
                   <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-mono font-medium text-primary">
-                    {placeholder}
+                    {def.placeholder}
                   </span>
+                  <span className="text-xs text-muted-foreground">{def.label}</span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

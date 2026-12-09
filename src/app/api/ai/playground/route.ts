@@ -86,14 +86,14 @@ export async function POST(request: Request) {
     })
 
     if (config.managedAi) {
-      const hasCredit = await claimManagedAiCredit(supabase, userId, 'copilot')
+      const hasCredit = await claimManagedAiCredit(supabase, accountId, userId, 'copilot')
       if (!hasCredit) {
         return NextResponse.json(
           {
             error: `Your included AI allowance of ${MANAGED_AI_LIMITS.copilot} manual requests has been used. Add your own API key in AI Agents to continue.`,
             code: 'managed_copilot_limit_reached',
           },
-          { status: 402 },
+          { status: 429 },
         )
       }
     }

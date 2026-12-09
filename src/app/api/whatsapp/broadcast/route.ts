@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import {
+  sendTemplateMessage,
+  isMarketingCooldownMetaError,
+  isMetaRateLimitError,
+} from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { isMessageTemplate } from '@/lib/whatsapp/template-row-guard'
@@ -11,7 +15,7 @@ import {
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils'
 import {
-  checkRateLimit,
+  checkRateLimitDistributed,
   rateLimitResponse,
   RATE_LIMITS,
 } from '@/lib/rate-limit'
@@ -60,59 +64,18 @@ interface NewRecipient {
 
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient()
+    const { supabase, userId, accountId } = await requireRole('agent')
 
-    const cronSecret = request.headers.get('x-cron-secret');
-    const isCron = cronSecret === process.env.AUTOMATION_CRON_SECRET;
-    
-    let user;
-    if (!isCron) {
-      const {
-        data: { user: authUser },
-        error: authError,
-      } = await supabase.auth.getUser();
-
-      if (authError || !authUser) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      user = authUser;
-    } else {
-      // Mock user for cron to satisfy type constraints downstream
-      user = { id: 'cron-user' };
-    }
-
-    // Per-user broadcast budget. Note: this limits how often a user
-    // can *start* a campaign, not how many messages go out inside
-    // one — the fan-out loop below runs without additional gating.
-    const limit = checkRateLimit(`broadcast:${user.id}`, RATE_LIMITS.broadcast)
+    const limit = await checkRateLimitDistributed(
+      supabase,
+      `broadcast:${userId}`,
+      RATE_LIMITS.broadcast
+    )
     if (!limit.success) {
       return rateLimitResponse(limit)
     }
 
-    // Resolve the caller's account_id. whatsapp_config + templates
-    // + broadcasts are all account-scoped post-multi-user, so the
-    // old `.eq('user_id', user.id)` filters miss every row created
-    // by a teammate.
-    
-    const body = await request.json();
-    let accountId = body.account_id;
-
-    if (!isCron) {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('account_id')
-        .eq('user_id', user.id)
-        .maybeSingle()
-      accountId = profile?.account_id as string | undefined
-      if (!accountId) {
-        return NextResponse.json(
-          { error: 'Your profile is not linked to an account.' },
-          { status: 403 },
-        )
-      }
-    } else if (!accountId) {
-      return NextResponse.json({ error: 'account_id required for cron' }, { status: 400 });
-    }
+    const body = await request.json()
 
     const {
       recipients: newRecipients,
@@ -192,6 +155,40 @@ export async function POST(request: Request) {
     }
     const templateRow = rawTemplateRow ?? null
 
+    if (
+      templateRow &&
+      (templateRow.status === 'PAUSED' ||
+        templateRow.status === 'DISABLED' ||
+        templateRow.quality_score === 'RED')
+    ) {
+      return NextResponse.json(
+        {
+          error: `Template "${templateRow.name}" is ${templateRow.status} (quality ${templateRow.quality_score ?? 'RED'}). Resume or swap the template before broadcasting.`,
+        },
+        { status: 422 },
+      )
+    }
+
+    // Build an opted-out phone set for this account when sending a Marketing template
+    const optedOutPhones = new Set<string>()
+    if (!templateRow || templateRow.category === 'Marketing') {
+      const normalizedBatchPhones = recipients
+        .map((r) => sanitizePhoneForMeta(r.phone))
+        .filter((p) => isValidE164(p))
+      if (normalizedBatchPhones.length > 0) {
+        const { data: optedOutRows } = await supabase
+          .from('contacts')
+          .select('phone, phone_normalized')
+          .eq('account_id', accountId)
+          .eq('marketing_opt_in_status', 'opted_out')
+          .in('phone', normalizedBatchPhones)
+        for (const row of optedOutRows ?? []) {
+          if (row.phone) optedOutPhones.add(sanitizePhoneForMeta(row.phone))
+          if (row.phone_normalized) optedOutPhones.add(row.phone_normalized)
+        }
+      }
+    }
+
     const results: BroadcastResult[] = []
     let sentCount = 0
     let failedCount = 0
@@ -204,6 +201,16 @@ export async function POST(request: Request) {
           phone: recipient.phone,
           status: 'failed',
           error: 'Invalid phone number format',
+        })
+        failedCount++
+        continue
+      }
+
+      if (optedOutPhones.has(sanitized)) {
+        results.push({
+          phone: recipient.phone,
+          status: 'failed',
+          error: 'Contact opted out of marketing messages (STOP)',
         })
         failedCount++
         continue
@@ -231,6 +238,14 @@ export async function POST(request: Request) {
           lastError = null
           break
         } catch (error) {
+          if (isMetaRateLimitError(error)) {
+            lastError = 'Meta API rate limit hit (130429/131057)'
+            break
+          }
+          if (isMarketingCooldownMetaError(error)) {
+            lastError = 'Meta marketing frequency cap hit (131049)'
+            break
+          }
           const errorMessage =
             error instanceof Error ? error.message : 'Unknown error'
           if (!isRecipientNotAllowedError(errorMessage)) {
@@ -271,10 +286,6 @@ export async function POST(request: Request) {
       results,
     })
   } catch (error) {
-    console.error('Error in WhatsApp broadcast POST:', error)
-    return NextResponse.json(
-      { error: 'Failed to process broadcast' },
-      { status: 500 }
-    )
+    return toErrorResponse(error)
   }
 }

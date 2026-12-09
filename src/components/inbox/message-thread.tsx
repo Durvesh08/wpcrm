@@ -31,8 +31,11 @@ import {
   Tag,
   MoreVertical,
   Phone,
+  AlarmClock,
+  Users,
 } from 'lucide-react';
-import { format, isToday, isYesterday, differenceInHours } from 'date-fns';
+import { format, isToday, isYesterday } from 'date-fns';
+import { computeSessionWindow } from '@/lib/whatsapp/compliance';
 import { Badge } from '@/components/ui/badge';
 import {
   DropdownMenu,
@@ -148,6 +151,7 @@ const STATUS_OPTIONS: {
 }[] = [
   { label: 'Open', value: 'open', color: 'text-primary' },
   { label: 'Pending', value: 'pending', color: 'text-amber-400' },
+  { label: 'Snoozed', value: 'snoozed', color: 'text-sky-400' },
   { label: 'Closed', value: 'closed', color: 'text-muted-foreground' },
 ];
 
@@ -345,36 +349,24 @@ export function MessageThread({
     };
   }, []);
 
-  // 24-hour session timer
-  const sessionInfo = useMemo(() => {
-    if (!messages.length) return { expired: false, remaining: '' };
+  // Live tick every 30s so the 24h CSW badge updates accurately without reload.
+  const [windowNowMs, setWindowNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setWindowNowMs(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
 
-    // Find last customer message
+  // 24-hour customer service window (+ 72h Free Entry Point)
+  const sessionInfo = useMemo(() => {
     const lastCustomerMsg = [...messages]
       .reverse()
-      .find((m) => m.sender_type === 'customer');
-
-    if (!lastCustomerMsg)
-      return { expired: true, remaining: 'No customer messages' };
-
-    const hoursSince = differenceInHours(
-      new Date(),
-      new Date(lastCustomerMsg.created_at)
+      .find((m) => m.sender_type === 'customer' && m.content_type !== 'note');
+    return computeSessionWindow(
+      conversation,
+      lastCustomerMsg?.created_at ?? null,
+      windowNowMs,
     );
-    const expired = hoursSince >= 24;
-
-    if (expired) {
-      return { expired: true, remaining: 'Expired' };
-    }
-
-    const hoursLeft = 24 - hoursSince;
-    const remaining =
-      hoursLeft >= 1
-        ? `${Math.floor(hoursLeft)}h remaining`
-        : `${Math.floor(hoursLeft * 60)}m remaining`;
-
-    return { expired, remaining };
-  }, [messages]);
+  }, [conversation, messages, windowNowMs]);
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
@@ -390,11 +382,10 @@ export function MessageThread({
 
   const conversationId = conversation?.id;
   const hasUnread = (conversation?.unread_count ?? 0) > 0;
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [otherViewers, setOtherViewers] = useState<string[]>([]);
 
-  // Fetch messages whenever the selected conversation changes. Kept
-  // separate from the unread-reset effect so that incoming messages
-  // arriving while the thread is open don't trigger a full refetch —
-  // they only flip hasUnread, which only the reset effect listens to.
   useEffect(() => {
     if (!conversationId) return;
 
@@ -403,6 +394,7 @@ export function MessageThread({
 
     (async () => {
       setLoading(true);
+      setHasMoreOlder(false);
 
       const { data, error } = await supabase
         .from('messages')
@@ -416,7 +408,9 @@ export function MessageThread({
       if (error) {
         console.error('Failed to fetch messages:', error);
       } else {
-        onMessagesLoadedRef.current((data ?? []).reverse());
+        const rows = (data ?? []) as Message[];
+        setHasMoreOlder(rows.length === 100);
+        onMessagesLoadedRef.current(rows.slice().reverse());
       }
 
       if (!cancelled) setLoading(false);
@@ -425,11 +419,75 @@ export function MessageThread({
     return () => {
       cancelled = true;
     };
-    // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus —
-    // realtime is best-effort and any message events sent while the WS
-    // was disconnected or throttled are otherwise lost.
   }, [conversationId, resyncToken]);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!conversationId || loadingOlder || !hasMoreOlder || messages.length === 0) return;
+    const oldest = messages[0];
+    if (!oldest?.created_at) return;
+
+    setLoadingOlder(true);
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('conversation_id', conversationId)
+        .lt('created_at', oldest.created_at)
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (error) {
+        toast.error('Failed to load older messages');
+        return;
+      }
+      const olderRows = ((data ?? []) as Message[]).slice().reverse();
+      setHasMoreOlder((data ?? []).length === 100);
+      if (olderRows.length > 0) {
+        const seen = new Set(messages.map((m) => m.id));
+        const merged = [...olderRows.filter((m) => !seen.has(m.id)), ...messages];
+        onMessagesLoadedRef.current(merged);
+      }
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [conversationId, loadingOlder, hasMoreOlder, messages]);
+
+  // Live teammate collision presence: shows who else currently has this thread open.
+  useEffect(() => {
+    if (!conversationId || !user?.id) {
+      setOtherViewers([]);
+      return;
+    }
+    const supabase = createClient();
+    const myProfile = profiles.find((p) => p.user_id === user.id);
+    const myName = myProfile?.full_name || 'Teammate';
+    const channel = supabase.channel(`thread-view:${conversationId}`, {
+      config: { presence: { key: user.id } },
+    });
+
+    channel
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState<{ user_id: string; name: string }>();
+        const viewers: string[] = [];
+        for (const [key, presences] of Object.entries(state)) {
+          if (key === user.id) continue;
+          const label = presences[0]?.name;
+          if (label) viewers.push(label);
+        }
+        setOtherViewers(viewers);
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ user_id: user.id, name: myName });
+        }
+      });
+
+    return () => {
+      setOtherViewers([]);
+      supabase.removeChannel(channel);
+    };
+  }, [conversationId, user?.id, profiles]);
 
   // Reactions fetch — pulls the current state from the DB. Kept separate
   // from the channel subscription below so a `resyncToken` bump just
@@ -576,13 +634,14 @@ export function MessageThread({
       });
   }, [conversationId, hasUnread]);
 
-  // Auto-scroll to bottom on new messages
+  // Auto-scroll to bottom when the latest message changes (avoids jumping when loading older history).
+  const latestMessageId = messages[messages.length - 1]?.id ?? null;
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && latestMessageId) {
       const el = scrollRef.current;
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages]);
+  }, [latestMessageId, conversationId]);
 
   const handleSend = useCallback(
     async (text: string, replyToId?: string, isInternalNote?: boolean) => {
@@ -714,16 +773,46 @@ export function MessageThread({
   const handleStatusChange = useCallback(
     async (status: ConversationStatus) => {
       if (!conversation) return;
-
-      const supabase = createClient();
-      await supabase
-        .from('conversations')
-        .update({ status })
-        .eq('id', conversation.id);
-
+      const previous = conversation.status;
       onStatusChange(conversation.id, status);
+      const res = await fetch(`/api/conversations/${conversation.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        onStatusChange(conversation.id, previous);
+        toast.error('Failed to update status');
+      }
     },
     [conversation, onStatusChange]
+  );
+
+  const handleSnooze = useCallback(
+    async (snoozedUntil: string | null) => {
+      if (!conversation) return;
+      const res = await fetch(`/api/conversations/${conversation.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          snoozedUntil
+            ? { status: 'snoozed', snoozed_until: snoozedUntil }
+            : { status: 'open', snoozed_until: null },
+        ),
+      });
+      if (!res.ok) {
+        toast.error('Failed to snooze conversation');
+        return;
+      }
+      const nextStatus: ConversationStatus = snoozedUntil ? 'snoozed' : 'open';
+      onStatusChange(conversation.id, nextStatus);
+      onConversationPatch?.(conversation.id, {
+        status: nextStatus,
+        snoozed_until: snoozedUntil,
+      });
+      toast.success(snoozedUntil ? 'Conversation snoozed' : 'Conversation unsnoozed');
+    },
+    [conversation, onStatusChange, onConversationPatch]
   );
 
   const handleOpenTemplates = useCallback(() => {
@@ -932,14 +1021,14 @@ export function MessageThread({
     async (agentId: string | null) => {
       if (!conversation) return;
 
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('conversations')
-        .update({ assigned_agent_id: agentId })
-        .eq('id', conversation.id);
+      const res = await fetch(`/api/conversations/${conversation.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigned_agent_id: agentId }),
+      });
 
-      if (error) {
-        console.error('Failed to update assignment:', error);
+      if (!res.ok) {
+        console.error('Failed to update assignment:', res.status);
         toast.error('Failed to update assignment');
         return;
       }
@@ -954,13 +1043,13 @@ export function MessageThread({
       if (!conversation) return;
       onConversationPatch?.(conversation.id, patch);
 
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('conversations')
-        .update(patch)
-        .eq('id', conversation.id);
+      const res = await fetch(`/api/conversations/${conversation.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
 
-      if (error) {
+      if (!res.ok) {
         toast.error('Failed to update chat');
         onConversationPatch?.(conversation.id, {
           is_pinned: conversation.is_pinned,
@@ -1057,12 +1146,26 @@ export function MessageThread({
             variant="outline"
             className={cn(
               'ml-1 hidden gap-1 text-[10px] rounded-full px-2.5 py-0.5 sm:ml-2 sm:inline-flex font-semibold',
-              sessionInfo.expired ? 'border-red-500/30 bg-red-500/10 text-red-400' : 'border-[#D7FA00]/40 bg-[#D7FA00]/15 text-primary'
+              sessionInfo.expired
+                ? 'border-red-500/30 bg-red-500/10 text-red-400'
+                : sessionInfo.mode === 'fep'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                  : 'border-[#D7FA00]/40 bg-[#D7FA00]/15 text-primary'
             )}
           >
             <Clock className="h-3 w-3" />
             {sessionInfo.remaining}
           </Badge>
+          {otherViewers.length > 0 && (
+            <Badge
+              variant="outline"
+              title={`Also viewing: ${otherViewers.join(', ')}`}
+              className="hidden md:inline-flex gap-1 text-[10px] rounded-full px-2 py-0.5 border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 font-medium"
+            >
+              <Users className="h-3 w-3" />
+              {otherViewers.length === 1 ? `${otherViewers[0]} viewing` : `${otherViewers.length} viewing`}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
@@ -1101,6 +1204,60 @@ export function MessageThread({
                   {opt.label}
                 </DropdownMenuItem>
               ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Snooze preset menu */}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              title={
+                conversation.snoozed_until
+                  ? `Snoozed until ${format(new Date(conversation.snoozed_until), 'MMM d, HH:mm')}`
+                  : 'Snooze conversation'
+              }
+              className={cn(
+                'hover:bg-muted hidden sm:inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs',
+                conversation.status === 'snoozed' ? 'text-sky-400' : 'text-muted-foreground'
+              )}
+            >
+              <AlarmClock className="h-3.5 w-3.5" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="border-border bg-popover">
+              <DropdownMenuItem
+                onClick={() =>
+                  void handleSnooze(new Date(Date.now() + 2 * 3600_000).toISOString())
+                }
+              >
+                In 2 hours
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  const d = new Date();
+                  d.setDate(d.getDate() + 1);
+                  d.setHours(9, 0, 0, 0);
+                  void handleSnooze(d.toISOString());
+                }}
+              >
+                Tomorrow 9:00 AM
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  const d = new Date();
+                  d.setDate(d.getDate() + 7);
+                  d.setHours(9, 0, 0, 0);
+                  void handleSnooze(d.toISOString());
+                }}
+              >
+                Next week
+              </DropdownMenuItem>
+              {conversation.status === 'snoozed' && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => void handleSnooze(null)}>
+                    Unsnooze & Reopen
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -1308,6 +1465,18 @@ export function MessageThread({
           </div>
         ) : (
           <div className="space-y-4">
+            {hasMoreOlder && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadOlder()}
+                  disabled={loadingOlder}
+                  className="rounded-full border border-border bg-card/90 px-3.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
+                >
+                  {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+                </button>
+              </div>
+            )}
             {messageGroups.map((group) => (
               <div key={group.date}>
                 {/* Date separator */}
@@ -1371,6 +1540,8 @@ export function MessageThread({
       {/* Composer */}
       <MessageComposer
         conversationId={conversation.id}
+        contactName={contact.name}
+        contactPhone={contact.phone}
         sessionExpired={sessionInfo.expired}
         onSend={handleSend}
         onSendMedia={handleSendMedia}

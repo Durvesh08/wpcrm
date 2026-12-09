@@ -25,6 +25,10 @@ import {
   sendTextMessage,
   sendTemplateMessage,
   sendMediaMessage,
+  sendInteractiveCtaUrl,
+  MetaApiError,
+  isMarketingCooldownMetaError,
+  isOutsideWindowMetaError,
   type MediaKind,
 } from '@/lib/whatsapp/meta-api';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
@@ -35,6 +39,7 @@ import {
   phoneVariants,
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils';
+import { computeSessionWindow } from '@/lib/whatsapp/compliance';
 import type { MessageTemplate } from '@/types';
 import { isMessageTemplate } from '@/lib/whatsapp/template-row-guard';
 
@@ -43,6 +48,7 @@ export const VALID_MESSAGE_TYPES = [
   'note',
   'text',
   'template',
+  'interactive',
   ...MEDIA_KINDS,
 ] as const;
 
@@ -74,6 +80,13 @@ export interface SendMessageParams {
   templateParams?: string[];
   /** Structured template params (header/body/buttons). */
   templateMessageParams?: unknown;
+  /** Interactive CTA URL payload when `messageType === 'interactive'`. */
+  ctaUrl?: {
+    displayText: string;
+    url: string;
+    headerText?: string;
+    footerText?: string;
+  };
   replyToMessageId?: string | null;
 }
 
@@ -104,8 +117,9 @@ export function validateSendMessageParams(params: {
   contentText?: string | null;
   mediaUrl?: string | null;
   templateName?: string | null;
+  ctaUrl?: { displayText?: string; url?: string } | null;
 }): void {
-  const { messageType, contentText, mediaUrl, templateName } = params;
+  const { messageType, contentText, mediaUrl, templateName, ctaUrl } = params;
 
   if (!messageType) {
     throw new SendMessageError('bad_request', 'message_type is required', 400);
@@ -125,6 +139,17 @@ export function validateSendMessageParams(params: {
     throw new SendMessageError(
       'bad_request',
       'content_text is required for text messages',
+      400
+    );
+  }
+
+  if (
+    messageType === 'interactive' &&
+    (!contentText || !ctaUrl?.url || !ctaUrl?.displayText)
+  ) {
+    throw new SendMessageError(
+      'bad_request',
+      'content_text and ctaUrl (displayText, url) are required for interactive messages',
       400
     );
   }
@@ -175,6 +200,7 @@ export async function sendMessageToConversation(
     templateLanguage,
     templateParams,
     templateMessageParams,
+    ctaUrl,
     replyToMessageId,
   } = params;
 
@@ -186,7 +212,13 @@ export async function sendMessageToConversation(
     );
   }
 
-  validateSendMessageParams({ messageType, contentText, mediaUrl, templateName });
+  validateSendMessageParams({
+    messageType,
+    contentText,
+    mediaUrl,
+    templateName,
+    ctaUrl,
+  });
 
   const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(messageType);
 
@@ -218,6 +250,31 @@ export async function sendMessageToConversation(
       'Invalid phone number format',
       400
     );
+  }
+
+  // WhatsApp Cloud API compliance gate: 24h CSW (+ 72h FEP) before contacting Meta.
+  if (messageType !== 'note' && messageType !== 'template') {
+    let fallbackCustomerTs: string | null = null;
+    if (conversation.last_customer_message_at === undefined) {
+      const { data: latestCust } = await db
+        .from('messages')
+        .select('created_at')
+        .eq('conversation_id', conversationId)
+        .eq('sender_type', 'customer')
+        .neq('content_type', 'note')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      fallbackCustomerTs = latestCust?.created_at ?? null;
+    }
+    const windowStatus = computeSessionWindow(conversation, fallbackCustomerTs);
+    if (windowStatus.expired) {
+      throw new SendMessageError(
+        'bad_request',
+        '24-hour customer service window has expired. Send an approved WhatsApp template message to re-open the conversation.',
+        422
+      );
+    }
   }
 
   // WhatsApp config, account-scoped.
@@ -299,6 +356,16 @@ export async function sendMessageToConversation(
         500
       );
     }
+    if (
+      contact.marketing_opt_in_status === 'opted_out' &&
+      (!data || data.category === 'Marketing')
+    ) {
+      throw new SendMessageError(
+        'bad_request',
+        'This contact has opted out of marketing messages (STOP). Only Utility or Authentication messages may be sent.',
+        422
+      );
+    }
     templateRow = data ?? null;
   }
 
@@ -326,6 +393,20 @@ export async function sendMessageToConversation(
         link: mediaUrl!,
         caption: contentText || undefined,
         filename: filename || undefined,
+        contextMessageId,
+      });
+      return result.messageId;
+    }
+    if (messageType === 'interactive' && ctaUrl) {
+      const result = await sendInteractiveCtaUrl({
+        phoneNumberId: config.phone_number_id,
+        accessToken,
+        to: phone,
+        bodyText: contentText!,
+        displayText: ctaUrl.displayText,
+        url: ctaUrl.url,
+        headerText: ctaUrl.headerText,
+        footerText: ctaUrl.footerText,
         contextMessageId,
       });
       return result.messageId;
@@ -375,7 +456,25 @@ export async function sendMessageToConversation(
       const message =
         err instanceof Error ? err.message : 'Unknown Meta API error';
       console.error('[send-message] Meta send failed for all variants:', message);
-      throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
+      if (isOutsideWindowMetaError(err)) {
+        throw new SendMessageError(
+          'meta_error',
+          'Meta rejected this message because the 24-hour customer service window expired (131047). Send an approved template instead.',
+          422
+        );
+      }
+      if (isMarketingCooldownMetaError(err)) {
+        throw new SendMessageError(
+          'meta_error',
+          'Meta throttled this marketing message to maintain healthy engagement (131049). Try again after 24 hours.',
+          422
+        );
+      }
+      const status =
+        err instanceof MetaApiError && err.status >= 400 && err.status < 500
+          ? 422
+          : 502;
+      throw new SendMessageError('meta_error', `Meta API error: ${message}`, status);
     }
   }
 
@@ -389,11 +488,11 @@ export async function sendMessageToConversation(
       .eq('id', contact.id);
   }
 
-  // Persist the sent message. Field names MUST match the messages
-  // schema (see 001_initial_schema.sql).
+  // Persist the sent message or internal agent note.
   const { data: messageRecord, error: msgError } = await db
     .from('messages')
     .insert({
+      account_id: accountId,
       conversation_id: conversationId,
       sender_type: 'agent',
       content_type: messageType,
@@ -416,36 +515,49 @@ export async function sendMessageToConversation(
     );
   }
 
-  await db
-    .from('conversations')
-    .update({
+  const nowIso = new Date().toISOString();
+  if (messageType === 'note') {
+    await db
+      .from('conversations')
+      .update({ updated_at: nowIso })
+      .eq('id', conversationId);
+  } else {
+    const convUpdate: Record<string, unknown> = {
       last_message_text: contentText || `[${messageType}]`,
-      last_message_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', conversationId);
-
-  // Pause any active Flow run for this contact — the agent stepping in
-  // is the strongest "yield, human is here" signal. Best-effort.
-  try {
-    const { error: pauseErr } = await supabaseAdmin()
-      .from('flow_runs')
-      .update({
-        status: 'paused_by_agent',
-        ended_at: new Date().toISOString(),
-        end_reason: 'agent_replied',
-      })
-      .eq('account_id', accountId)
-      .eq('contact_id', contact.id)
-      .eq('status', 'active');
-    if (pauseErr) {
-      console.error('[flows] pause-on-agent-send failed:', pauseErr.message);
+      last_message_at: nowIso,
+      sla_next_response_due_at: null,
+      updated_at: nowIso,
+    };
+    if (!conversation.first_responded_at) {
+      convUpdate.first_responded_at = nowIso;
     }
-  } catch (err) {
-    console.error(
-      '[flows] pause-on-agent-send threw:',
-      err instanceof Error ? err.message : err
-    );
+    await db
+      .from('conversations')
+      .update(convUpdate)
+      .eq('id', conversationId);
+
+    // Pause any active Flow run for this contact only on external agent replies
+    // (internal notes stay invisible to the customer and must not halt a bot flow).
+    try {
+      const { error: pauseErr } = await supabaseAdmin()
+        .from('flow_runs')
+        .update({
+          status: 'paused_by_agent',
+          ended_at: nowIso,
+          end_reason: 'agent_replied',
+        })
+        .eq('account_id', accountId)
+        .eq('contact_id', contact.id)
+        .eq('status', 'active');
+      if (pauseErr) {
+        console.error('[flows] pause-on-agent-send failed:', pauseErr.message);
+      }
+    } catch (err) {
+      console.error(
+        '[flows] pause-on-agent-send threw:',
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   return { messageId: messageRecord.id, whatsappMessageId: waMessageId };

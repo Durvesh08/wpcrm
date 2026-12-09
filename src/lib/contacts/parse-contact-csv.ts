@@ -1,6 +1,7 @@
 /**
- * CSV parsing for the contacts import modal. Shared + unit-tested so
- * tag-column handling stays aligned with phone/name/email/company.
+ * RFC 4180 CSV parsing for the contacts import modal. Shared + unit-tested so
+ * quoted fields, escaped quotes, newlines inside quotes, and tag-column
+ * handling stay aligned across client import preview and batch inserts.
  */
 
 export interface ParsedContactRow {
@@ -39,15 +40,72 @@ export interface ParseContactCsvResult {
   hasCompanyColumn: boolean;
 }
 
+/**
+ * RFC 4180 CSV record parser supporting quoted newlines (`"a\nb"`) and
+ * escaped double quotes (`""`) without mutating apostrophes (`O'Connor`).
+ */
+export function parseCsvRecords(input: string): string[][] {
+  const text = input.replace(/^\ufeff/, '').trim();
+  if (!text) return [];
+
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) records.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      if (row.some((c) => c.length > 0)) records.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+
+  row.push(field.trim());
+  if (row.some((c) => c.length > 0)) {
+    records.push(row);
+  }
+
+  return records;
+}
+
 export function parseContactCsv(text: string): ParseContactCsvResult {
-  const lines = text.trim().split(/\r?\n/);
-  if (lines.length < 2) {
+  const records = parseCsvRecords(text);
+  if (records.length < 2) {
     return { rows: [], hasTagsColumn: false, hasCompanyColumn: false };
   }
 
-  const headers = lines[0]
-    .split(',')
-    .map((h) => h.trim().toLowerCase().replace(/["']/g, ''));
+  const headers = records[0].map((h) => h.trim().toLowerCase());
 
   const phoneIdx = headers.indexOf('phone');
   if (phoneIdx === -1) {
@@ -61,30 +119,18 @@ export function parseContactCsv(text: string): ParseContactCsvResult {
 
   const rows: ParsedContactRow[] = [];
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-
-    const values = parseCsvLine(line);
-    const phone = values[phoneIdx]?.replace(/["']/g, '').trim();
+  for (let i = 1; i < records.length; i++) {
+    const values = records[i];
+    const phone = (values[phoneIdx] ?? '').trim();
     if (!phone) continue;
 
     rows.push({
       phone,
-      name:
-        nameIdx >= 0
-          ? values[nameIdx]?.replace(/["']/g, '').trim() || undefined
-          : undefined,
-      email:
-        emailIdx >= 0
-          ? values[emailIdx]?.replace(/["']/g, '').trim() || undefined
-          : undefined,
+      name: nameIdx >= 0 ? (values[nameIdx] ?? '').trim() || undefined : undefined,
+      email: emailIdx >= 0 ? (values[emailIdx] ?? '').trim() || undefined : undefined,
       company:
-        companyIdx >= 0
-          ? values[companyIdx]?.replace(/["']/g, '').trim() || undefined
-          : undefined,
-      tagNames:
-        tagsIdx >= 0 ? parseTagCell(values[tagsIdx]?.replace(/["']/g, '')) : [],
+        companyIdx >= 0 ? (values[companyIdx] ?? '').trim() || undefined : undefined,
+      tagNames: tagsIdx >= 0 ? parseTagCell(values[tagsIdx]) : [],
     });
   }
 
@@ -93,24 +139,4 @@ export function parseContactCsv(text: string): ParseContactCsvResult {
     hasTagsColumn: tagsIdx >= 0,
     hasCompanyColumn: companyIdx >= 0,
   };
-}
-
-/** Simple CSV line parse (handles quoted fields). */
-function parseCsvLine(line: string): string[] {
-  const values: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (const char of line) {
-    if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === ',' && !inQuotes) {
-      values.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  values.push(current.trim());
-  return values;
 }

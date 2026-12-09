@@ -16,6 +16,8 @@ import type {
 } from '@/types'
 import { supabaseAdmin } from './admin-client'
 import { engineSendText, engineSendTemplate } from './meta-send'
+import { assignConversation } from '@/lib/routing/assign'
+import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
 
 // ------------------------------------------------------------
 // Public API
@@ -141,17 +143,45 @@ export async function resumePendingExecution(pending: {
     return
   }
 
+  if (!automation.is_active) {
+    await markPending(pending.id, 'failed')
+    return
+  }
+
   try {
-    await executeStepsFrom({
-      automation: automation as Automation,
-      contactId: pending.contact_id,
-      context: pending.context ?? {},
-      parentStepId: pending.parent_step_id,
-      branch: pending.branch,
-      startPosition: pending.next_step_position,
-      logId: pending.log_id,
-      triggerEvent: 'resumed_wait',
-    })
+    let parentStepId: string | null = pending.parent_step_id
+    let branch: 'yes' | 'no' | null = pending.branch
+    let startPosition: number = pending.next_step_position
+    const ctx = pending.context ?? {}
+
+    // Execute current scope and, if parked inside a condition branch, continue outer steps upon completion.
+    while (true) {
+      const outcome = await executeStepsFrom({
+        automation: automation as Automation,
+        contactId: pending.contact_id,
+        context: ctx,
+        parentStepId,
+        branch,
+        startPosition,
+        logId: pending.log_id,
+        triggerEvent: 'resumed_wait',
+      })
+      if (outcome === 'parked') break
+      if (parentStepId === null) break
+
+      const { data: parentRow } = await db
+        .from('automation_steps')
+        .select('id, parent_step_id, branch, position')
+        .eq('id', parentStepId)
+        .maybeSingle()
+      if (!parentRow) {
+        await finalizeLog(pending.log_id, 'success', null)
+        break
+      }
+      parentStepId = (parentRow.parent_step_id as string | null) ?? null
+      branch = (parentRow.branch as 'yes' | 'no' | null) ?? null
+      startPosition = (parentRow.position as number) + 1
+    }
     await markPending(pending.id, 'done')
   } catch (err) {
     console.error('[automations] resume failed:', err)
@@ -223,7 +253,7 @@ interface ExecuteArgs {
   triggerEvent: string
 }
 
-async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
+async function executeStepsFrom(args: ExecuteArgs): Promise<'completed' | 'parked'> {
   const db = supabaseAdmin()
 
   const baseQuery = db
@@ -242,28 +272,26 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
 
   if (stepsErr) {
     await finalizeLog(args.logId, 'failed', stepsErr.message)
-    return
+    return 'completed'
   }
   if (!steps || steps.length === 0) {
     if (args.parentStepId === null && args.logId) {
       await finalizeLog(args.logId, 'success', null)
     }
-    return
+    return 'completed'
   }
 
-  const results: AutomationLogStepResult[] = []
+  let results: AutomationLogStepResult[] = []
   let status: 'success' | 'partial' | 'failed' = 'success'
   let errorMessage: string | null = null
 
   for (const step of steps as AutomationStep[]) {
-    // `wait` is the suspension point: enqueue and stop processing this
-    // scope. The cron endpoint will pick it up later.
+    // `wait` is the suspension point: enqueue and pause this branch/root.
     if (step.step_type === 'wait') {
       const cfg = step.step_config as WaitStepConfig
       const ms = waitMs(cfg)
       await db.from('automation_pending_executions').insert({
         automation_id: args.automation.id,
-        // Tenancy: account_id required NOT NULL post-017.
         account_id: args.automation.account_id,
         user_id: args.automation.user_id,
         contact_id: args.contactId,
@@ -281,9 +309,8 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
         status: 'success',
         detail: `waiting ${cfg.amount} ${cfg.unit}`,
       })
-      status = 'partial'
-      await appendResults(args.logId, results, status, errorMessage)
-      return
+      await appendResults(args.logId, results, 'partial', errorMessage)
+      return 'parked'
     }
 
     try {
@@ -296,15 +323,19 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
           status: 'success',
           detail: `branch=${taken ? 'yes' : 'no'}`,
         })
-        // Recurse into the chosen branch at position 0 (children use their
-        // own ordering within the branch scope).
-        await executeStepsFrom({
+        await appendResults(args.logId, results, null, errorMessage)
+        results = []
+
+        const branchOutcome = await executeStepsFrom({
           ...args,
           parentStepId: step.id,
           branch: taken ? 'yes' : 'no',
           startPosition: 0,
           logId: args.logId,
         })
+        if (branchOutcome === 'parked') {
+          return 'parked'
+        }
         continue
       }
 
@@ -332,9 +363,9 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
   if (args.parentStepId === null) {
     await appendResults(args.logId, results, status, errorMessage)
   } else {
-    // Nested branch — just append results; parent scope decides final status.
     await appendResults(args.logId, results, null, errorMessage)
   }
+  return 'completed'
 }
 
 async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string> {
@@ -378,7 +409,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
               if (bNum) return 1
               return a.localeCompare(b)
             })
-            .map((k) => String(cfg.variables![k]))
+            .map((k) => interpolate(String(cfg.variables![k]), args))
         : []
       const { whatsapp_message_id } = await engineSendTemplate({
         accountId: args.automation.account_id,
@@ -393,54 +424,70 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
     }
 
     case 'add_tag': {
-      // contact_tags has no account_id column; cross-tenant protection for
-      // the attacker-supplied contactId comes from the ownership guard in
-      // runAutomationsForTrigger.
       const cfg = step.step_config as TagStepConfig
       if (!args.contactId || !cfg.tag_id) throw new Error('add_tag needs contact + tag_id')
-      await db
+      const { data: tagOwned } = await db
+        .from('tags')
+        .select('id')
+        .eq('id', cfg.tag_id)
+        .eq('account_id', args.automation.account_id)
+        .maybeSingle()
+      if (!tagOwned) throw new Error('tag does not belong to this workspace')
+      const { error: tagErr } = await db
         .from('contact_tags')
         .upsert(
           { contact_id: args.contactId, tag_id: cfg.tag_id },
           { onConflict: 'contact_id,tag_id', ignoreDuplicates: true },
         )
+      if (tagErr) throw new Error(`add_tag failed: ${tagErr.message}`)
       return `tag ${cfg.tag_id} added`
     }
 
     case 'remove_tag': {
-      // See add_tag: tenant scoping relies on the runAutomationsForTrigger
-      // ownership guard, since contact_tags carries no account_id.
       const cfg = step.step_config as TagStepConfig
       if (!args.contactId || !cfg.tag_id) throw new Error('remove_tag needs contact + tag_id')
-      await db
+      const { data: tagOwned } = await db
+        .from('tags')
+        .select('id')
+        .eq('id', cfg.tag_id)
+        .eq('account_id', args.automation.account_id)
+        .maybeSingle()
+      if (!tagOwned) throw new Error('tag does not belong to this workspace')
+      const { error: remErr } = await db
         .from('contact_tags')
         .delete()
         .eq('contact_id', args.contactId)
         .eq('tag_id', cfg.tag_id)
+      if (remErr) throw new Error(`remove_tag failed: ${remErr.message}`)
       return `tag ${cfg.tag_id} removed`
     }
 
     case 'assign_conversation': {
       const cfg = step.step_config as AssignConversationStepConfig
       if (!args.contactId) throw new Error('assign_conversation needs a contact')
-      let agentId = cfg.agent_id
+      const conversationId = await resolveConversationId(args)
       if (cfg.mode === 'round_robin') {
-        // Pick any member of the account. The existing implementation
-        // only ever returned the automation's author; preserving that
-        // shape until a real round-robin algorithm replaces it.
-        const { data: profiles } = await db
-          .from('profiles')
-          .select('user_id')
-          .eq('account_id', args.automation.account_id)
-          .limit(1)
-        agentId = profiles?.[0]?.user_id
+        await assignConversation(db, {
+          accountId: args.automation.account_id,
+          conversationId,
+        })
+        return 'assigned via routing rule'
       }
+      const agentId = cfg.agent_id
       if (!agentId) return 'no agent resolved'
-      await db
-        .from('conversations')
-        .update({ assigned_agent_id: agentId })
+      const { data: member } = await db
+        .from('profiles')
+        .select('user_id')
         .eq('account_id', args.automation.account_id)
-        .eq('contact_id', args.contactId)
+        .eq('user_id', agentId)
+        .maybeSingle()
+      if (!member) throw new Error('assigned agent does not belong to this workspace')
+      const { error: updErr } = await db
+        .from('conversations')
+        .update({ assigned_agent_id: agentId, updated_at: new Date().toISOString() })
+        .eq('id', conversationId)
+        .eq('account_id', args.automation.account_id)
+      if (updErr) throw new Error(`assign failed: ${updErr.message}`)
       return `assigned to ${agentId}`
     }
 
@@ -481,36 +528,42 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         return `custom field updated`
       }
 
-      const allowed = new Set(['name', 'email', 'company'])
+      const allowed = new Set(['name', 'email', 'company', 'lead_stage', 'industry', 'location'])
       if (!allowed.has(cfg.field)) {
         return `field ${cfg.field} not writable from automations`
       }
-      // Defense in depth: scope the service-role write to the account so
-      // a future caller that skips the entry-point ownership guard still
-      // cannot write across tenants.
-      await db
+      const { error: updErr } = await db
         .from('contacts')
         .update({ [cfg.field]: value, updated_at: new Date().toISOString() })
         .eq('id', args.contactId)
         .eq('account_id', args.automation.account_id)
+      if (updErr) throw new Error(`contact update failed: ${updErr.message}`)
       return `${cfg.field} updated`
     }
 
     case 'create_deal': {
       const cfg = step.step_config as CreateDealStepConfig
       if (!cfg.pipeline_id || !cfg.stage_id) throw new Error('create_deal needs pipeline + stage')
-      // Match the account's configured default currency rather than
-      // the static `deals.currency` DB default — keeps automation-
-      // created deals consistent with the one-currency-per-account
-      // rule (issue #218). Fall back to USD if the row is somehow
-      // missing the value (pre-021 forks).
+      const { data: pipeline } = await db
+        .from('pipelines')
+        .select('id')
+        .eq('id', cfg.pipeline_id)
+        .eq('account_id', args.automation.account_id)
+        .maybeSingle()
+      if (!pipeline) throw new Error('pipeline does not belong to this workspace')
+      const { data: stage } = await db
+        .from('pipeline_stages')
+        .select('id')
+        .eq('id', cfg.stage_id)
+        .eq('pipeline_id', cfg.pipeline_id)
+        .maybeSingle()
+      if (!stage) throw new Error('stage does not belong to pipeline')
       const { data: acct } = await db
         .from('accounts')
         .select('default_currency')
         .eq('id', args.automation.account_id)
         .maybeSingle()
-      await db.from('deals').insert({
-        // Tenancy + audit, same split as automation_logs above.
+      const { error: dealErr } = await db.from('deals').insert({
         account_id: args.automation.account_id,
         user_id: args.automation.user_id,
         pipeline_id: cfg.pipeline_id,
@@ -521,17 +574,23 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         currency: acct?.default_currency ?? 'USD',
         status: 'open',
       })
+      if (dealErr) throw new Error(`create_deal failed: ${dealErr.message}`)
       return 'deal created'
     }
 
     case 'send_webhook': {
       const cfg = step.step_config as SendWebhookStepConfig
       if (!cfg.url) throw new Error('send_webhook needs url')
+      if (!(await isDeliverableUrl(cfg.url))) {
+        throw new Error('send_webhook refused private/non-public target URL (SSRF blocked)')
+      }
       const body = cfg.body_template ? interpolate(cfg.body_template, args) : JSON.stringify(args.context)
       const res = await fetch(cfg.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(cfg.headers ?? {}) },
         body,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
       })
       if (!res.ok) throw new Error(`webhook returned ${res.status}`)
       return `webhook ${res.status}`
@@ -579,26 +638,46 @@ async function resolveConversationId(args: ExecuteArgs): Promise<string> {
 }
 
 function triggerMatches(automation: Automation, ctx: AutomationContext | undefined): boolean {
-  if (automation.trigger_type !== 'keyword_match') return true
-  const cfg = automation.trigger_config as KeywordMatchTriggerConfig
-  if (!cfg?.keywords || cfg.keywords.length === 0) return false
-  const text = (ctx?.message_text ?? '').toString()
-  if (!text) return false
-  const haystack = cfg.case_sensitive ? text : text.toLowerCase()
-  return cfg.keywords.some((raw) => {
-    const k = cfg.case_sensitive ? raw : raw.toLowerCase()
-    return cfg.match_type === 'exact' ? haystack === k : haystack.includes(k)
-  })
+  if (automation.trigger_type === 'keyword_match') {
+    const cfg = automation.trigger_config as KeywordMatchTriggerConfig
+    if (!cfg?.keywords || cfg.keywords.length === 0) return false
+    const text = (ctx?.message_text ?? '').toString()
+    if (!text) return false
+    const haystack = cfg.case_sensitive ? text : text.toLowerCase()
+    return cfg.keywords.some((raw) => {
+      const k = cfg.case_sensitive ? raw : raw.toLowerCase()
+      return cfg.match_type === 'exact' ? haystack === k : haystack.includes(k)
+    })
+  }
+  if (automation.trigger_type === 'tag_added') {
+    const cfg = automation.trigger_config as { tag_id?: string }
+    if (!cfg?.tag_id) return true
+    return Boolean(ctx?.tag_id && ctx.tag_id === cfg.tag_id)
+  }
+  if (automation.trigger_type === 'conversation_assigned') {
+    const cfg = automation.trigger_config as { agent_id?: string }
+    if (!cfg?.agent_id) return true
+    return Boolean(ctx?.agent_id && ctx.agent_id === cfg.agent_id)
+  }
+  return true
 }
+
+const ALLOWED_CONDITION_CONTACT_FIELDS = new Set([
+  'name',
+  'phone',
+  'email',
+  'company',
+  'lead_stage',
+  'industry',
+  'location',
+  'marketing_opt_in_status',
+])
 
 async function evaluateCondition(cfg: ConditionStepConfig, args: ExecuteArgs): Promise<boolean> {
   const db = supabaseAdmin()
   switch (cfg.subject) {
     case 'tag_presence': {
       if (!args.contactId || !cfg.operand) return false
-      // contact_tags has no account_id column (its RLS keys off the parent
-      // contact), so tenant scoping here relies on the contact-ownership
-      // guard in runAutomationsForTrigger.
       const { count } = await db
         .from('contact_tags')
         .select('id', { count: 'exact', head: true })
@@ -608,15 +687,27 @@ async function evaluateCondition(cfg: ConditionStepConfig, args: ExecuteArgs): P
     }
     case 'contact_field': {
       if (!args.contactId || !cfg.operand) return false
-      // Scope to the account so the condition can't be turned into a
-      // cross-tenant read oracle via the service-role client.
+      if (cfg.operand.startsWith('custom:')) {
+        const cfId = cfg.operand.slice('custom:'.length)
+        if (!cfId) return false
+        const { data: cv } = await db
+          .from('contact_custom_values')
+          .select('value')
+          .eq('contact_id', args.contactId)
+          .eq('custom_field_id', cfId)
+          .maybeSingle()
+        return cv?.value != null && String(cv.value) === String(cfg.value ?? '')
+      }
+      if (!ALLOWED_CONDITION_CONTACT_FIELDS.has(cfg.operand)) {
+        return false
+      }
       const { data } = await db
         .from('contacts')
         .select(cfg.operand)
         .eq('id', args.contactId)
         .eq('account_id', args.automation.account_id)
         .maybeSingle()
-      const v = (data as Record<string, unknown> | null)?.[cfg.operand]
+      const v = (data as unknown as Record<string, unknown> | null)?.[cfg.operand]
       return v != null && String(v) === String(cfg.value ?? '')
     }
     case 'message_content': {
@@ -624,12 +715,24 @@ async function evaluateCondition(cfg: ConditionStepConfig, args: ExecuteArgs): P
       return text.toLowerCase().includes((cfg.value ?? '').toLowerCase())
     }
     case 'time_of_day': {
-      // operand form "HH:mm-HH:mm" — true if now is within that window
-      // (supports over-midnight ranges like "18:00-09:00").
       const [from, to] = (cfg.operand ?? '').split('-')
       if (!from || !to) return false
-      const now = new Date()
-      const mins = now.getHours() * 60 + now.getMinutes()
+      const tz = (args.context.vars?.timezone as string | undefined) || 'UTC'
+      let mins: number
+      try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+          timeZone: tz,
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+        }).formatToParts(new Date())
+        const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24
+        const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+        mins = h * 60 + m
+      } catch {
+        const now = new Date()
+        mins = now.getUTCHours() * 60 + now.getUTCMinutes()
+      }
       const parse = (s: string) => {
         const [h, m] = s.split(':').map(Number)
         return (h || 0) * 60 + (m || 0)

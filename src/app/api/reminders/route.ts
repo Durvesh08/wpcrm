@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
 
 const KINDS = ['follow_up', 'call', 'whatsapp', 'meeting', 'note'] as const;
 const STATUSES = ['scheduled', 'completed', 'cancelled', 'no_show'] as const;
@@ -52,10 +52,10 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await requireRole('agent');
     const body = await request.json().catch(() => null);
     const contactId = typeof body?.contactId === 'string' ? body.contactId : '';
-    const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : null;
+    const conversationId = typeof body?.conversationId === 'string' && body.conversationId ? body.conversationId : null;
     const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 240) : '';
     const kind = parseKind(body?.kind);
     const dueAt = parseDueAt(body?.dueAt);
@@ -78,6 +78,26 @@ export async function POST(request: Request) {
       .maybeSingle();
     if (contactError) throw contactError;
     if (!contact) return NextResponse.json({ error: 'Contact was not found.' }, { status: 404 });
+
+    if (conversationId) {
+      const { data: conv } = await ctx.supabase
+        .from('conversations')
+        .select('id')
+        .eq('id', conversationId)
+        .eq('account_id', ctx.accountId)
+        .maybeSingle();
+      if (!conv) return NextResponse.json({ error: 'Conversation was not found in this workspace.' }, { status: 404 });
+    }
+
+    if (assignedUserId !== ctx.userId) {
+      const { data: member } = await ctx.supabase
+        .from('profiles')
+        .select('user_id')
+        .eq('account_id', ctx.accountId)
+        .eq('user_id', assignedUserId)
+        .maybeSingle();
+      if (!member) return NextResponse.json({ error: 'Assignee does not belong to this workspace.' }, { status: 400 });
+    }
 
     const { data, error } = await ctx.supabase
       .from('follow_up_reminders')
@@ -109,7 +129,7 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await requireRole('agent');
     const body = await request.json().catch(() => null);
     const id = typeof body?.id === 'string' ? body.id : '';
     if (!id) return NextResponse.json({ error: 'Reminder id is required.' }, { status: 400 });
@@ -162,7 +182,7 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await requireRole('agent');
     const url = new URL(request.url);
     const id = url.searchParams.get('id') ?? '';
     if (!id) return NextResponse.json({ error: 'Reminder id is required.' }, { status: 400 });

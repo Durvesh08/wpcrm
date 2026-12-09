@@ -1,34 +1,60 @@
+import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
 import { AiError, type AiConfig } from './types'
 
-/**
- * Transcribe audio from a URL using the account's configured AI provider.
- * OpenAI uses the Whisper API; Gemini uses multimodal audio input.
- * Anthropic does not support audio transcription.
- */
-export async function transcribeAudio(
-  config: AiConfig,
-  audioUrl: string,
-): Promise<{ transcription: string; summary: string }> {
-  // Download the audio file
-  const audioResponse = await fetch(audioUrl)
-  if (!audioResponse.ok) {
-    throw new AiError('Failed to download audio file for transcription', {
-      code: 'audio_download_failed',
-      status: 500,
-    })
+const SUPPORTED_AUDIO_MIME: Record<string, { mime: string; ext: string }> = {
+  'audio/ogg': { mime: 'audio/ogg', ext: 'ogg' },
+  'application/ogg': { mime: 'audio/ogg', ext: 'ogg' },
+  'audio/opus': { mime: 'audio/ogg', ext: 'ogg' },
+  'audio/mpeg': { mime: 'audio/mpeg', ext: 'mp3' },
+  'audio/mp3': { mime: 'audio/mpeg', ext: 'mp3' },
+  'audio/mp4': { mime: 'audio/mp4', ext: 'm4a' },
+  'audio/m4a': { mime: 'audio/mp4', ext: 'm4a' },
+  'audio/aac': { mime: 'audio/aac', ext: 'aac' },
+  'audio/wav': { mime: 'audio/wav', ext: 'wav' },
+  'audio/x-wav': { mime: 'audio/wav', ext: 'wav' },
+  'audio/webm': { mime: 'audio/webm', ext: 'webm' },
+  'audio/amr': { mime: 'audio/amr', ext: 'amr' },
+}
+
+export function resolveAudioFormat(contentType?: string | null): { mime: string; ext: string } {
+  const clean = (contentType ?? '').split(';')[0]?.trim().toLowerCase()
+  return SUPPORTED_AUDIO_MIME[clean] ?? { mime: 'audio/ogg', ext: 'ogg' }
+}
+
+function resolveGeminiModel(model?: string | null): string {
+  const trimmed = (model ?? '').trim()
+  if (!trimmed || trimmed === 'gemini-3.6-flash' || !trimmed.startsWith('gemini-')) {
+    return 'gemini-2.5-flash'
   }
-  const audioBuffer = await audioResponse.arrayBuffer()
-  const audioBytes = new Uint8Array(audioBuffer)
+  return trimmed
+}
+
+/**
+ * Transcribe audio from a raw buffer using the workspace's configured AI provider.
+ */
+export async function transcribeAudioBuffer(
+  config: AiConfig,
+  audioInput: Buffer | Uint8Array,
+  contentType?: string | null,
+): Promise<{ transcription: string; summary: string }> {
+  const { mime, ext } = resolveAudioFormat(contentType)
+  const audioBytes =
+    audioInput instanceof Uint8Array ? audioInput : new Uint8Array(audioInput)
 
   let transcription: string
 
   switch (config.provider) {
     case 'openai': {
-      transcription = await transcribeWithOpenAi(config.apiKey, audioBytes)
+      transcription = await transcribeWithOpenAi(config.apiKey, audioBytes, mime, ext)
       break
     }
     case 'gemini': {
-      transcription = await transcribeWithGemini(config.apiKey, audioBytes)
+      transcription = await transcribeWithGemini(
+        config.apiKey,
+        audioBytes,
+        mime,
+        resolveGeminiModel(config.model),
+      )
       break
     }
     case 'anthropic':
@@ -49,15 +75,49 @@ export async function transcribeAudio(
   return { transcription, summary }
 }
 
+/**
+ * Transcribe audio from a URL using the account's configured AI provider.
+ * OpenAI uses the Whisper API; Gemini uses multimodal audio input.
+ * Anthropic does not support audio transcription.
+ */
+export async function transcribeAudio(
+  config: AiConfig,
+  audioUrl: string,
+): Promise<{ transcription: string; summary: string }> {
+  if (!(await isDeliverableUrl(audioUrl))) {
+    throw new AiError('Audio URL rejected by SSRF policy', {
+      code: 'invalid_audio_url',
+      status: 400,
+    })
+  }
+
+  // Download the audio file
+  const audioResponse = await fetch(audioUrl, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!audioResponse.ok) {
+    throw new AiError('Failed to download audio file for transcription', {
+      code: 'audio_download_failed',
+      status: 500,
+    })
+  }
+  const contentType = audioResponse.headers.get('content-type')
+  const audioBuffer = Buffer.from(await audioResponse.arrayBuffer())
+  return transcribeAudioBuffer(config, audioBuffer, contentType)
+}
+
 async function transcribeWithOpenAi(
   apiKey: string,
   audioBytes: Uint8Array,
+  mimeType: string,
+  ext: string,
 ): Promise<string> {
   const formData = new FormData()
   formData.append(
     'file',
-    new Blob([audioBytes as unknown as BlobPart], { type: 'audio/ogg' }),
-    'voice_note.ogg'
+    new Blob([audioBytes as unknown as BlobPart], { type: mimeType }),
+    `voice_note.${ext}`
   )
   formData.append('model', 'whisper-1')
   formData.append('response_format', 'text')
@@ -66,6 +126,7 @@ async function transcribeWithOpenAi(
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: formData,
+    signal: AbortSignal.timeout(30_000),
   })
 
   if (!response.ok) {
@@ -82,21 +143,27 @@ async function transcribeWithOpenAi(
 async function transcribeWithGemini(
   apiKey: string,
   audioBytes: Uint8Array,
+  mimeType: string,
+  model: string,
 ): Promise<string> {
   const base64Audio = Buffer.from(audioBytes).toString('base64')
 
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
         contents: [
           {
             parts: [
               {
                 inline_data: {
-                  mime_type: 'audio/ogg',
+                  mime_type: mimeType,
                   data: base64Audio,
                 },
               },
@@ -141,6 +208,7 @@ async function generateSummary(
           Authorization: `Bearer ${config.apiKey}`,
           'Content-Type': 'application/json',
         },
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           model: config.model || 'gpt-4o-mini',
           messages: [{ role: 'user', content: prompt }],
@@ -153,11 +221,16 @@ async function generateSummary(
     }
 
     if (config.provider === 'gemini') {
+      const model = resolveGeminiModel(config.model)
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${config.apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKeyForSummary(config.apiKey),
+          },
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
           }),
@@ -172,4 +245,8 @@ async function generateSummary(
   } catch {
     return ''
   }
+}
+
+function apiKeyForSummary(apiKey: string): string {
+  return apiKey
 }

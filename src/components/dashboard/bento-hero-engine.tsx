@@ -2,14 +2,14 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Bell, Sparkles, ArrowUpRight, CheckCircle2 } from 'lucide-react';
-import type { Profile, Account } from '@/types';
-import type { MetricsBundle } from '@/lib/dashboard/types';
+import { Bell, ArrowUpRight } from 'lucide-react';
+import type { DashboardHealthSummary, MetricsBundle } from '@/lib/dashboard/types';
 
 interface BentoHeroEngineProps {
   profile: { full_name?: string | null; email?: string | null; avatar_url?: string | null } | null;
   account: { id?: string; name?: string | null } | null;
   metrics: MetricsBundle | null;
+  health?: DashboardHealthSummary | null;
   roleLabel: string;
 }
 
@@ -17,6 +17,7 @@ export function BentoHeroEngine({
   profile,
   account,
   metrics,
+  health,
   roleLabel,
 }: BentoHeroEngineProps) {
   const [selectedReport, setSelectedReport] = useState('/pipelines');
@@ -29,9 +30,14 @@ export function BentoHeroEngine({
     .join('')
     .toUpperCase() || 'WP';
 
-  // Deal goal progress (dynamic based on real open deals)
   const openDealsCount = metrics?.openDealsCount ?? 0;
-  const targetProgress = openDealsCount > 0 ? Math.min(100, Math.max(10, openDealsCount * 12)) : 0;
+  const wonDealsCount = metrics?.wonDealsCount ?? 0;
+  const totalTrackedDeals = openDealsCount + wonDealsCount;
+  const winRateProgress =
+    totalTrackedDeals > 0
+      ? Math.round((wonDealsCount / totalTrackedDeals) * 100)
+      : 0;
+  const waConnected = health ? health.whatsappConnected : null;
 
   return (
     <div className="bento-card-lime p-6 sm:p-7 flex flex-col justify-between relative overflow-hidden min-h-[340px] group transition-all duration-300">
@@ -76,20 +82,32 @@ export function BentoHeroEngine({
           {account?.name ? `${account.name} Metrics` : 'Overview'}
         </h1>
         <p className="text-xs font-medium text-[#0D120D]/75 mt-1 flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-[#0D120D]" />
-          WhatsApp Engine Active
+          <span
+            className={`h-2 w-2 rounded-full ${
+              waConnected === false ? 'bg-amber-700' : 'bg-[#0D120D]'
+            }`}
+          />
+          {waConnected === false
+            ? 'WhatsApp Disconnected — Connect in Settings'
+            : health?.whatsappVerifiedName
+              ? `WhatsApp Connected (${health.whatsappVerifiedName})`
+              : waConnected === true
+                ? 'WhatsApp Engine Connected'
+                : 'Workspace Metrics'}
         </p>
 
-        {/* Progress Track & Percentage */}
+        {/* Real Win-Rate Track */}
         <div className="mt-5 space-y-1.5">
           <div className="flex items-center justify-between text-xs font-bold text-[#0D120D]">
-            <span>Pipeline progress</span>
-            <span className="tabular-nums font-bold">{targetProgress}%</span>
+            <span>
+              Deal win rate ({wonDealsCount}/{totalTrackedDeals || 0} won)
+            </span>
+            <span className="tabular-nums font-bold">{winRateProgress}%</span>
           </div>
           <div className="h-2 w-full rounded-full bg-black/15 overflow-hidden">
             <div
               className="h-full rounded-full bg-[#0D120D] transition-all duration-500 ease-out"
-              style={{ width: `${targetProgress}%` }}
+              style={{ width: `${winRateProgress}%` }}
             />
           </div>
         </div>
@@ -103,10 +121,10 @@ export function BentoHeroEngine({
             onChange={(e) => setSelectedReport(e.target.value)}
             className="w-full h-10 rounded-xl bg-white/90 hover:bg-white text-[#0D120D] text-xs font-semibold pl-3.5 pr-8 appearance-none border border-black/5 cursor-pointer focus:outline-none transition-colors"
           >
-            <option value="Revenue Overview">Revenue Overview</option>
-            <option value="WhatsApp Conversations">WhatsApp Conversations</option>
-            <option value="Lead Conversion Funnel">Lead Conversion Funnel</option>
-            <option value="Response SLA Breakdown">Response SLA Breakdown</option>
+            <option value="/pipelines">Revenue Pipeline</option>
+            <option value="/inbox">WhatsApp Conversations</option>
+            <option value="/contacts">Contacts & Leads</option>
+            <option value="/calendar">Calendar & Follow-ups</option>
           </select>
           <div className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#0D120D]/60 text-xs">
             ▼
@@ -114,9 +132,9 @@ export function BentoHeroEngine({
         </div>
 
         <Link
-          href="/inbox"
+          href={selectedReport}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0D120D] text-[#D7FA00] hover:bg-black transition-colors"
-          title="Jump to Conversations"
+          title="Open selected workspace view"
         >
           <ArrowUpRight className="h-4.5 w-4.5" />
         </Link>

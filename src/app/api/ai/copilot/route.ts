@@ -97,11 +97,29 @@ const INTENT_KEYWORDS = /(call|talk|phone|zoom|meet|price|cost|charges|rate|pack
  * Uses <450 tokens of prompt context to keep API cost ultra-low (~$0.0001/req)
  * while providing 100% real, actionable CRM data.
  */
+function resolveCurrencyPrefix(code?: string | null): string {
+  const upper = (code ?? '').trim().toUpperCase();
+  const map: Record<string, string> = {
+    INR: '₹',
+    USD: '$',
+    EUR: '€',
+    GBP: '£',
+    AED: 'AED ',
+    SAR: 'SAR ',
+    SGD: 'S$',
+    AUD: 'A$',
+    CAD: 'C$',
+  };
+  if (!upper) return '₹';
+  return map[upper] ?? (upper.length <= 4 ? `${upper} ` : upper);
+}
+
 async function buildWorkspaceSnapshot(
   supabase: Awaited<ReturnType<typeof requireRole>>['supabase'],
   accountId: string
 ) {
   const [
+    accountResult,
     conversationsResult,
     dealsResult,
     contactsResult,
@@ -109,19 +127,29 @@ async function buildWorkspaceSnapshot(
     broadcastsResult,
   ] = await Promise.all([
     supabase
+      .from('accounts')
+      .select('default_currency')
+      .eq('id', accountId)
+      .maybeSingle(),
+    supabase
       .from('conversations')
       .select(`
-        id, status, last_message_text, last_message_at, unread_count, labels,
-        contacts(id, name, phone, lead_stage, lead_score, industry, requirement, budget, tags)
+        id, status, last_message_text, last_message_at, unread_count, chat_label,
+        contacts(id, name, phone, lead_stage, lead_score, industry, requirement, budget, contact_tags(tags(name)))
       `)
+      .eq('account_id', accountId)
       .order('last_message_at', { ascending: false, nullsFirst: false })
       .limit(30),
     supabase
       .from('deals')
       .select('id, title, value, currency, status, expected_close_date, updated_at')
+      .eq('account_id', accountId)
       .order('updated_at', { ascending: false })
       .limit(25),
-    supabase.from('contacts').select('id', { count: 'exact', head: true }),
+    supabase
+      .from('contacts')
+      .select('id', { count: 'exact', head: true })
+      .eq('account_id', accountId),
     supabase
       .from('follow_up_reminders')
       .select('id, title, kind, due_at, status, contacts(name)')
@@ -131,10 +159,24 @@ async function buildWorkspaceSnapshot(
     supabase
       .from('broadcasts')
       .select('name, status, total_recipients, delivered_count, read_count, replied_count, failed_count, updated_at')
+      .eq('account_id', accountId)
       .order('updated_at', { ascending: false })
       .limit(5),
   ]);
 
+  if (conversationsResult.error) {
+    console.error('[ai/copilot] conversations snapshot error:', conversationsResult.error);
+  }
+  if (dealsResult.error) {
+    console.error('[ai/copilot] deals snapshot error:', dealsResult.error);
+  }
+  if (remindersResult.error) {
+    console.error('[ai/copilot] reminders snapshot error:', remindersResult.error);
+  }
+
+  const defaultCurrency = resolveCurrencyPrefix(
+    (accountResult.data as { default_currency?: string | null } | null)?.default_currency
+  );
   const conversations = (conversationsResult.data ?? []) as Array<Record<string, unknown>>;
   const deals = (dealsResult.data ?? []) as Array<Record<string, unknown>>;
   const reminders = (remindersResult?.data ?? []) as Array<Record<string, unknown>>;
@@ -167,10 +209,10 @@ async function buildWorkspaceSnapshot(
   const activeDeals = openDeals.slice(0, 8).map((d) => {
     const title = cleanText(d.title, 60);
     const val = valueOrZero(d.value);
-    const curr = cleanText(d.currency, 10) || '₹';
+    const curr = d.currency ? resolveCurrencyPrefix(String(d.currency)) : defaultCurrency;
     const closeDate = cleanText(d.expected_close_date, 20);
     const isOverdue = closeDate && new Date(closeDate).getTime() < Date.now();
-    return `- "${title}": ${curr}${val.toLocaleString('en-IN')} (Close: ${closeDate || 'Not set'}${isOverdue ? ' ⚠️ OVERDUE' : ''})`;
+    return `- "${title}": ${curr}${val.toLocaleString('en-US')} (Close: ${closeDate || 'Not set'}${isOverdue ? ' ⚠️ OVERDUE' : ''})`;
   });
 
   // Scheduled discovery calls & calendar tasks
@@ -197,7 +239,7 @@ async function buildWorkspaceSnapshot(
     `REAL-TIME CRM METRICS:`,
     `• Total Contacts: ${contactsResult.count ?? conversations.length}`,
     `• Active Conversations: ${openConversations.length} (${unreadConversations.length} unread waiting for reply)`,
-    `• Open Pipeline: ${openDeals.length} deals totaling ₹${totalOpenDealValue.toLocaleString('en-IN')}`,
+    `• Open Pipeline: ${openDeals.length} deals totaling ${defaultCurrency}${totalOpenDealValue.toLocaleString('en-US')}`,
     `• Scheduled Calendar Calls: ${scheduledCalls.length}`,
     ``,
     `WAITING & HIGH-INTENT LEADS:`,
@@ -254,7 +296,7 @@ export async function POST(request: Request) {
     }
 
     if (config.managedAi) {
-      const hasCredit = await claimManagedAiCredit(supabase, userId, 'copilot');
+      const hasCredit = await claimManagedAiCredit(supabase, accountId, userId, 'copilot');
       if (!hasCredit) {
         return NextResponse.json({
           error: `Your included AI Copilot allowance of ${MANAGED_AI_LIMITS.copilot} monthly requests has been used. It will automatically reset on your next subscription billing date, or you can add your own API key in AI Agents.`,

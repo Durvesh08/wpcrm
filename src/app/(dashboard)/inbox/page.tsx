@@ -528,13 +528,13 @@ export default function InboxPage() {
       const previous = activeConversation.status;
       handleStatusChange(activeConversation.id, status);
 
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("conversations")
-        .update({ status })
-        .eq("id", activeConversation.id);
+      const res = await fetch(`/api/conversations/${activeConversation.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
 
-      if (error) {
+      if (!res.ok) {
         handleStatusChange(activeConversation.id, previous);
         toast.error("Failed to update status");
       }

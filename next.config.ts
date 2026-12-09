@@ -63,7 +63,7 @@ const SECURITY_HEADERS = [
   },
 ] as const;
 
-const nextConfig = {
+const nextConfig: NextConfig = {
   /**
    * Bundle optimizations.
    *
@@ -75,9 +75,6 @@ const nextConfig = {
    * `serverExternalPackages` — keeps heavy server-only SDKs out of the
    * Webpack graph entirely (resolved at runtime via Node require).
    */
-  typescript: {
-    ignoreBuildErrors: true,
-  },
   experimental: {
     optimizePackageImports: [
       'lucide-react',
@@ -170,4 +167,4 @@ const nextConfig = {
   },
 };
 
-export default withNextIntl(nextConfig as any);
+export default withNextIntl(nextConfig);

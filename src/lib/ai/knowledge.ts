@@ -106,20 +106,42 @@ export async function retrieveKnowledge(
   }
 
   const picked = new Map<string, string>() // id → content, preserves order
+  let queryEmbedding: number[] | undefined
 
-  // Semantic path.
   if (config.embeddingsApiKey) {
     try {
-      const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [query])
-      if (queryEmbedding) {
-        const { data, error } = await db.rpc('match_ai_knowledge_semantic', {
-          p_account_id: accountId,
-          p_query_embedding: toVectorLiteral(queryEmbedding),
-          p_match_count: k,
-        })
-        if (!error && Array.isArray(data)) {
-          for (const row of data as MatchRow[]) picked.set(row.id, row.content)
-        }
+      const [vec] = await embedTexts(config.embeddingsApiKey, [query])
+      if (vec) queryEmbedding = vec
+    } catch (err) {
+      console.error('[ai knowledge] embedding query failed, falling back to FTS:', err)
+    }
+  }
+
+  // Prefer single-round-trip Reciprocal Rank Fusion (RRF) RPC combining FTS + pgvector
+  try {
+    const { data: hybridRows, error: hybridErr } = await db.rpc('match_ai_knowledge_hybrid', {
+      p_account_id: accountId,
+      p_query: query,
+      p_query_embedding: queryEmbedding ? toVectorLiteral(queryEmbedding) : null,
+      p_match_count: k,
+    })
+    if (!hybridErr && Array.isArray(hybridRows) && hybridRows.length > 0) {
+      return (hybridRows as MatchRow[]).map((r) => r.content).slice(0, k)
+    }
+  } catch {
+    // Fall back to separate RPCs on unmigrated/mocked DBs
+  }
+
+  // Fallback path: Semantic first, topped up lexically
+  if (queryEmbedding) {
+    try {
+      const { data, error } = await db.rpc('match_ai_knowledge_semantic', {
+        p_account_id: accountId,
+        p_query_embedding: toVectorLiteral(queryEmbedding),
+        p_match_count: k,
+      })
+      if (!error && Array.isArray(data)) {
+        for (const row of data as MatchRow[]) picked.set(row.id, row.content)
       }
     } catch (err) {
       console.error('[ai knowledge] semantic retrieval failed, falling back to FTS:', err)

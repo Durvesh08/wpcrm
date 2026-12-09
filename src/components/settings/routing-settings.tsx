@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -25,6 +26,9 @@ export function RoutingSettings() {
   const [skipOffline, setSkipOffline] = useState(true);
   const [reassignOnReopen, setReassignOnReopen] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [maxOpenPerAgent, setMaxOpenPerAgent] = useState(25);
+  const [slaFirstMinutes, setSlaFirstMinutes] = useState(15);
+  const [slaNextMinutes, setSlaNextMinutes] = useState(60);
 
   useEffect(() => {
     async function load() {
@@ -36,6 +40,15 @@ export function RoutingSettings() {
           setSkipOffline(data.skip_offline ?? true);
           setReassignOnReopen(data.reassign_on_reopen ?? false);
           setEnabled(data.enabled ?? true);
+          if (typeof data.max_open_per_agent === 'number') {
+            setMaxOpenPerAgent(data.max_open_per_agent);
+          }
+          if (typeof data.sla_first_response_minutes === 'number') {
+            setSlaFirstMinutes(data.sla_first_response_minutes);
+          }
+          if (typeof data.sla_next_response_minutes === 'number') {
+            setSlaNextMinutes(data.sla_next_response_minutes);
+          }
         }
       } catch (err) {
         console.error('Failed to load routing config', err);
@@ -58,6 +71,9 @@ export function RoutingSettings() {
           skip_offline: skipOffline,
           reassign_on_reopen: reassignOnReopen,
           enabled,
+          max_open_per_agent: maxOpenPerAgent,
+          sla_first_response_minutes: slaFirstMinutes,
+          sla_next_response_minutes: slaNextMinutes,
         }),
       });
 
@@ -66,8 +82,8 @@ export function RoutingSettings() {
       }
 
       toast.success('Routing configuration updated');
-    } catch (err: any) {
-      toast.error(err?.message || 'An error occurred while saving.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'An error occurred while saving.');
     } finally {
       setSaving(false);
     }
@@ -139,21 +155,82 @@ export function RoutingSettings() {
                   </div>
 
                   {(mode === 'round_robin' || mode === 'load_balance') && (
-                    <div className="flex items-center justify-between border-t pt-5 mt-5">
-                      <div>
-                        <label className="text-sm font-medium text-foreground">
-                          Skip Offline Agents
+                    <>
+                      <div className="flex items-center justify-between border-t pt-5 mt-5">
+                        <div>
+                          <label className="text-sm font-medium text-foreground">
+                            Skip Offline Agents
+                          </label>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Only assign to team members who are currently online and active.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={skipOffline}
+                          onCheckedChange={(c) => setSkipOffline(c)}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between border-t pt-5">
+                        <div>
+                          <label className="text-sm font-medium text-foreground">
+                            Reassign on Reopen
+                          </label>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Re-route previously closed or snoozed conversations if a customer replies again.
+                          </p>
+                        </div>
+                        <Switch
+                          checked={reassignOnReopen}
+                          onCheckedChange={(c) => setReassignOnReopen(c)}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 border-t pt-5">
+                        <label className="text-sm font-medium text-foreground block">
+                          Max Open Conversations per Agent
                         </label>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Only assign to team members who are currently online and active.
+                        <Input
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={maxOpenPerAgent}
+                          onChange={(e) => setMaxOpenPerAgent(Math.max(1, Number(e.target.value) || 1))}
+                          className="max-w-xs"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Agents at or above this open conversation cap are skipped by auto-assignment.
                         </p>
                       </div>
-                      <Switch
-                        checked={skipOffline}
-                        onCheckedChange={(c) => setSkipOffline(c)}
+                    </>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-4 border-t pt-5 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-foreground block">
+                        First Response SLA (minutes)
+                      </label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={10080}
+                        value={slaFirstMinutes}
+                        onChange={(e) => setSlaFirstMinutes(Math.max(1, Number(e.target.value) || 15))}
                       />
                     </div>
-                  )}
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-foreground block">
+                        Next Response SLA (minutes)
+                      </label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={10080}
+                        value={slaNextMinutes}
+                        onChange={(e) => setSlaNextMinutes(Math.max(1, Number(e.target.value) || 60))}
+                      />
+                    </div>
+                  </div>
                 </>
               )}
             </div>

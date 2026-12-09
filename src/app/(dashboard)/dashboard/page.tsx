@@ -1,19 +1,19 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 
 import {
   loadActivity,
   loadConversationsSeries,
-  loadMetrics,
-  loadPipelineDonut,
+  loadDashboardAnalytics,
   loadResponseTime,
 } from '@/lib/dashboard/queries';
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
+  DashboardHealthSummary,
   MetricsBundle,
   PipelineDonutData,
   ResponseTimeSummary,
@@ -37,7 +37,7 @@ type RangeDays = 7 | 30 | 90;
 export default function DashboardPage() {
   const { defaultCurrency, account, profile, isOwner, isAdmin } = useAuth();
   const [metrics, setMetrics] = useState<MetricsBundle | null>(null);
-  const [metricsLoading, setMetricsLoading] = useState(true);
+  const [health, setHealth] = useState<DashboardHealthSummary | null>(null);
 
   const [range, setRange] = useState<RangeDays>(30);
   const [series, setSeries] = useState<
@@ -63,20 +63,19 @@ export default function DashboardPage() {
   const loadAll = useCallback(() => {
     const db = createClient();
 
-    void loadMetrics(db)
-      .then((m) => setMetrics(m))
-      .catch((err) => console.error('[dashboard] metrics failed:', err))
-      .finally(() => setMetricsLoading(false));
+    void loadDashboardAnalytics(db, account?.id)
+      .then((bundle) => {
+        setMetrics(bundle.metrics);
+        setPipeline(bundle.pipelineDonut);
+        setHealth(bundle.health);
+      })
+      .catch((err) => console.error('[dashboard] analytics failed:', err))
+      .finally(() => setPipelineLoading(false));
 
     void loadConversationsSeries(db, 30)
       .then((s) => setSeries((prev) => ({ ...prev, 30: s })))
       .catch((err) => console.error('[dashboard] series failed:', err))
       .finally(() => setSeriesLoading(false));
-
-    void loadPipelineDonut(db)
-      .then((p) => setPipeline(p))
-      .catch((err) => console.error('[dashboard] pipeline failed:', err))
-      .finally(() => setPipelineLoading(false));
 
     void loadResponseTime(db)
       .then((r) => setResponseTime(r))
@@ -87,7 +86,7 @@ export default function DashboardPage() {
       .then((a) => setActivity(a))
       .catch((err) => console.error('[dashboard] activity failed:', err))
       .finally(() => setActivityLoading(false));
-  }, []);
+  }, [account?.id]);
 
   useEffect(() => {
     loadAll();
@@ -120,6 +119,7 @@ export default function DashboardPage() {
               profile={profile}
               account={account}
               metrics={metrics}
+              health={health}
               roleLabel={roleLabel}
             />
           </div>

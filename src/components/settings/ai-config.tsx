@@ -56,6 +56,7 @@ const KEY_PLACEHOLDER: Record<AiProvider, string> = {
 type ManagedAiCredits = {
   available: boolean;
   unlimited: boolean;
+  next_reset_at?: string | null;
   limits: { auto_reply: number; copilot: number };
   used: { auto_reply: number; copilot: number; total?: number };
   remaining: {
@@ -155,9 +156,9 @@ export function AiConfig() {
     setUsePlatformAi(checked);
     if (checked) {
       setProvider('gemini');
-      setModel('gemini-3.6-flash');
+      setModel('gemini-2.5-flash');
     } else {
-      if (model === 'gemini-3.6-flash') {
+      if (model === 'gemini-2.5-flash' || model === 'gemini-3.6-flash') {
         setModel(AI_PROVIDER_DEFAULT_MODEL[provider]);
       }
     }
@@ -171,7 +172,7 @@ export function AiConfig() {
 
   const buildBody = () => ({
     provider: usePlatformAi ? 'gemini' : provider,
-    model: usePlatformAi ? 'gemini-3.6-flash' : model.trim(),
+    model: usePlatformAi ? 'gemini-2.5-flash' : model.trim(),
     api_key: keyPayload(),
     embeddings_api_key: embeddingsKeyPayload(),
     system_prompt: systemPrompt.trim() || null,
@@ -189,7 +190,7 @@ export function AiConfig() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider: usePlatformAi ? 'gemini' : provider,
-          model: usePlatformAi ? 'gemini-3.6-flash' : model.trim(),
+          model: usePlatformAi ? 'gemini-2.5-flash' : model.trim(),
           api_key: keyPayload(),
         }),
       });
@@ -302,7 +303,7 @@ export function AiConfig() {
               <div>
                 <p className="text-sm font-medium">Included ZOVAIX AI</p>
                 <p className="text-muted-foreground mt-0.5 text-xs">
-                  1,000 automated replies, 50 Copilot/playground/draft
+                  1,000 automated replies, 15 Copilot/playground/draft
                   requests, including lead extraction. Meta WhatsApp charges
                   remain separate from ZOVAIX AI usage.
                 </p>
@@ -344,6 +345,18 @@ export function AiConfig() {
                 />
               </div>
             )}
+            {managedCredits?.next_reset_at && (
+              <p className="text-muted-foreground text-xs">
+                Workspace credits automatically reset on{' '}
+                <span className="text-foreground font-medium">
+                  {new Date(managedCredits.next_reset_at).toLocaleDateString(
+                    undefined,
+                    { month: 'short', day: 'numeric', year: 'numeric' }
+                  )}
+                </span>{' '}
+                (aligned to your subscription date).
+              </p>
+            )}
             {managedCredits && !managedCredits.available && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
                 Included AI usage will appear after running the pending
@@ -379,14 +392,14 @@ export function AiConfig() {
                 <Label htmlFor="ai-model">Model</Label>
                 <Input
                   id="ai-model"
-                  value={usePlatformAi ? 'gemini-3.6-flash' : model}
+                  value={usePlatformAi ? 'gemini-2.5-flash' : model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder={usePlatformAi ? 'gemini-3.6-flash' : AI_PROVIDER_DEFAULT_MODEL[provider]}
+                  placeholder={usePlatformAi ? 'gemini-2.5-flash' : AI_PROVIDER_DEFAULT_MODEL[provider]}
                   disabled={disabled || usePlatformAi}
                 />
                 {usePlatformAi && (
                   <p className="text-[11px] text-muted-foreground">
-                    Automatically uses Google Gemini 3.6 Flash (no manual key or model entry needed).
+                    Automatically uses Google Gemini 2.5 Flash (no manual key or model entry needed).
                   </p>
                 )}
               </div>

@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Stub the Meta resumable upload so the helper is tested in isolation.
+// Stub the Meta resumable upload and SSRF lookup so the helper is tested in isolation.
 vi.mock('./meta-api', () => ({
   uploadResumableMedia: vi.fn(async () => ({ handle: 'HANDLE123' })),
+}));
+vi.mock('@/lib/webhooks/ssrf', () => ({
+  isDeliverableUrl: vi.fn(async () => true),
 }));
 
 import { ensureImageHeaderHandle } from './template-header-handle';
 import { uploadResumableMedia } from './meta-api';
+import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
 import type { TemplatePayload } from './template-validators';
 
 function payload(over: Partial<TemplatePayload> = {}): TemplatePayload {
@@ -33,6 +37,7 @@ function imgResponse(type = 'image/jpeg', size = 1024, ok = true, status = 200):
 describe('ensureImageHeaderHandle', () => {
   beforeEach(() => {
     vi.mocked(uploadResumableMedia).mockClear();
+    vi.mocked(isDeliverableUrl).mockResolvedValue(true);
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -77,5 +82,29 @@ describe('ensureImageHeaderHandle', () => {
     vi.stubEnv('META_APP_ID', 'app-1');
     vi.stubGlobal('fetch', vi.fn(async () => imgResponse('image/png', 6 * 1024 * 1024)));
     await expect(ensureImageHeaderHandle(payload(), 'tok')).rejects.toThrow(/5 MB/);
+  });
+
+  it('derives header_handle for video and document headers too', async () => {
+    vi.stubEnv('META_APP_ID', 'app-1');
+    vi.stubGlobal('fetch', vi.fn(async () => imgResponse('video/mp4', 2048)));
+    const vid = payload({ header_type: 'video', header_media_url: 'https://x.test/vid.mp4' });
+    await ensureImageHeaderHandle(vid, 'tok');
+    expect(vid.header_handle).toBe('HANDLE123');
+
+    vi.stubGlobal('fetch', vi.fn(async () => imgResponse('application/pdf', 4096)));
+    const doc = payload({ header_type: 'document', header_media_url: 'https://x.test/doc.pdf' });
+    await ensureImageHeaderHandle(doc, 'tok');
+    expect(doc.header_handle).toBe('HANDLE123');
+  });
+
+  it('blocks private/SSRF header URLs before fetching', async () => {
+    vi.stubEnv('META_APP_ID', 'app-1');
+    vi.mocked(isDeliverableUrl).mockResolvedValueOnce(false);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    await expect(
+      ensureImageHeaderHandle(payload({ header_media_url: 'http://127.0.0.1/secret.jpg' }), 'tok'),
+    ).rejects.toThrow(/blocked/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

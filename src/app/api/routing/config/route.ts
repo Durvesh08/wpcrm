@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
-import { requireRole } from '@/lib/auth/account';
+import { requireRole, toErrorResponse } from '@/lib/auth/account';
 
-export async function GET(req: Request) {
+const VALID_MODES = ['manual', 'round_robin', 'load_balance'] as const;
+
+export async function GET() {
   try {
     const { accountId, supabase } = await requireRole('agent');
 
@@ -9,9 +11,9 @@ export async function GET(req: Request) {
       .from('routing_configs')
       .select('*')
       .eq('account_id', accountId)
-      .single();
+      .maybeSingle();
 
-    if (error && error.code !== 'PGRST116') {
+    if (error) {
       console.error('[GET /api/routing/config] error:', error);
       return NextResponse.json(
         { error: 'Failed to fetch routing config' },
@@ -25,35 +27,78 @@ export async function GET(req: Request) {
         skip_offline: true,
         reassign_on_reopen: false,
         enabled: true,
+        sla_first_response_minutes: 15,
+        sla_next_response_minutes: 60,
+        max_open_per_agent: 25,
+        skill_tag_routes: [],
       });
     }
 
     return NextResponse.json(config);
-  } catch (error: any) {
-    console.error('[GET /api/routing/config] err:', error);
-    return NextResponse.json(
-      { error: error.message || 'Internal error' },
-      { status: 500 }
-    );
+  } catch (error) {
+    return toErrorResponse(error);
   }
 }
 
 export async function PUT(req: Request) {
   try {
     const { accountId, supabase } = await requireRole('admin');
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    }
 
-    const { mode, skip_offline, reassign_on_reopen, enabled } = body;
+    const {
+      mode,
+      skip_offline,
+      reassign_on_reopen,
+      enabled,
+      sla_first_response_minutes,
+      sla_next_response_minutes,
+      max_open_per_agent,
+      skill_tag_routes,
+    } = body as Record<string, unknown>;
+    const normalizedMode = typeof mode === 'string' ? mode : 'manual';
+
+    if (!VALID_MODES.includes(normalizedMode as (typeof VALID_MODES)[number])) {
+      return NextResponse.json(
+        { error: `Invalid routing mode. Allowed: ${VALID_MODES.join(', ')}` },
+        { status: 400 }
+      );
+    }
+
+    const firstSla =
+      typeof sla_first_response_minutes === 'number' && Number.isFinite(sla_first_response_minutes)
+        ? Math.max(1, Math.min(10080, Math.round(sla_first_response_minutes)))
+        : 15;
+    const nextSla =
+      typeof sla_next_response_minutes === 'number' && Number.isFinite(sla_next_response_minutes)
+        ? Math.max(1, Math.min(10080, Math.round(sla_next_response_minutes)))
+        : 60;
+    const maxOpen =
+      typeof max_open_per_agent === 'number' && Number.isFinite(max_open_per_agent)
+        ? Math.max(1, Math.min(500, Math.round(max_open_per_agent)))
+        : 25;
+    const cleanSkillRoutes = Array.isArray(skill_tag_routes)
+      ? skill_tag_routes.filter(
+          (r): r is { tag_id: string; agent_id: string } =>
+            Boolean(r && typeof r === 'object' && typeof (r as { tag_id?: unknown }).tag_id === 'string' && typeof (r as { agent_id?: unknown }).agent_id === 'string'),
+        )
+      : [];
 
     const { data: config, error } = await supabase
       .from('routing_configs')
       .upsert(
         {
           account_id: accountId,
-          mode: mode ?? 'manual',
-          skip_offline: skip_offline ?? true,
-          reassign_on_reopen: reassign_on_reopen ?? false,
-          enabled: enabled ?? true,
+          mode: normalizedMode,
+          skip_offline: typeof skip_offline === 'boolean' ? skip_offline : true,
+          reassign_on_reopen: typeof reassign_on_reopen === 'boolean' ? reassign_on_reopen : false,
+          enabled: typeof enabled === 'boolean' ? enabled : true,
+          sla_first_response_minutes: firstSla,
+          sla_next_response_minutes: nextSla,
+          max_open_per_agent: maxOpen,
+          skill_tag_routes: cleanSkillRoutes,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'account_id' }
@@ -70,11 +115,7 @@ export async function PUT(req: Request) {
     }
 
     return NextResponse.json(config);
-  } catch (error: any) {
-    console.error('[PUT /api/routing/config] err:', error);
-    return NextResponse.json(
-      { error: error.message || 'Internal error' },
-      { status: error.status || 500 }
-    );
+  } catch (error) {
+    return toErrorResponse(error);
   }
 }

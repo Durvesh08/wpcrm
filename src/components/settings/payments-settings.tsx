@@ -24,6 +24,8 @@ export function PaymentsSettings() {
   const [isActive, setIsActive] = useState(true);
   const [apiKeyId, setApiKeyId] = useState('');
   const [apiKeySecret, setApiKeySecret] = useState('');
+  const [hasSecret, setHasSecret] = useState(false);
+  const [secretMask, setSecretMask] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -40,7 +42,9 @@ export function PaymentsSettings() {
       if (data.config) {
         setIsActive(data.config.is_active ?? true);
         setApiKeyId(data.config.api_key_id || '');
-        setApiKeySecret(data.config.api_key_secret || '');
+        setHasSecret(Boolean(data.config.has_api_key_secret));
+        setSecretMask(data.config.api_key_secret_masked || null);
+        setApiKeySecret('');
       }
     } catch {
       toast.error('Network error loading payments config');
@@ -50,7 +54,7 @@ export function PaymentsSettings() {
   }
 
   async function save() {
-    if (!apiKeyId.trim() || !apiKeySecret.trim()) {
+    if (!apiKeyId.trim() || (!hasSecret && !apiKeySecret.trim())) {
       toast.error('Both publishable key and secret key are required');
       return;
     }
@@ -141,7 +145,7 @@ export function PaymentsSettings() {
             <Input
               id="api_key_secret"
               type="password"
-              placeholder="sk_test_..."
+              placeholder={secretMask ? `Saved (${secretMask}) — enter new key to replace` : 'sk_test_...'}
               value={apiKeySecret}
               onChange={(e) => setApiKeySecret(e.target.value)}
               className="font-mono text-sm bg-background/50"

@@ -49,7 +49,7 @@ export async function dispatchInboundToAiReply(
     if (!config || !config.autoReplyEnabled) return
 
     if (config.managedAi) {
-      const hasCredit = await claimManagedAiCredit(db, configOwnerUserId, 'auto_reply')
+      const hasCredit = await claimManagedAiCredit(db, accountId, configOwnerUserId, 'auto_reply')
       if (!hasCredit) {
         console.info('[ai auto-reply] managed AI allowance reached')
         return
@@ -89,11 +89,12 @@ export async function dispatchInboundToAiReply(
     if (messages.length === 0) return
 
     // Ground the reply in the account's knowledge base (best-effort).
+    const latestQuestion = latestUserMessage(messages)
     const knowledge = await retrieveKnowledge(
       db,
       accountId,
       config,
-      latestUserMessage(messages),
+      latestQuestion,
     )
 
     const now = new Date()
@@ -111,14 +112,45 @@ export async function dispatchInboundToAiReply(
       referenceDate: now,
     })
 
+    // Record coaching gaps best-effort so telemetry/migration issues never block replies
+    if ((knowledge.length === 0 || handoff) && latestQuestion.trim()) {
+      try {
+        const gapsTable = db.from('ai_knowledge_gaps') as unknown as {
+          insert?: (row: Record<string, unknown>) => PromiseLike<{ error: unknown }>
+        } | undefined
+        if (gapsTable && typeof gapsTable.insert === 'function') {
+          const { error: gapErr } = await gapsTable.insert({
+            account_id: accountId,
+            conversation_id: conversationId,
+            question: latestQuestion.trim().slice(0, 500),
+            reason: handoff ? 'handoff' : 'ungrounded',
+          })
+          if (gapErr) {
+            console.warn('[ai auto-reply] failed to log knowledge gap:', gapErr)
+          }
+        }
+      } catch {
+        // Non-fatal: table/migration may be unavailable in tests or older schemas
+      }
+    }
+
     if (handoff || !text) {
-      // The model can't (or shouldn't) answer — stop auto-replying on
-      // this thread and leave the inbound unanswered so it surfaces in
-      // the inbox for a human. Sticky until an admin re-enables.
       await db
         .from('conversations')
-        .update({ ai_autoreply_disabled: true })
+        .update({ ai_autoreply_disabled: true, status: 'pending' })
         .eq('id', conversationId)
+
+      await db.from('notifications').insert({
+        account_id: accountId,
+        user_id: conv.assigned_agent_id || configOwnerUserId,
+        type: 'handoff_required',
+        conversation_id: conversationId,
+        contact_id: contactId,
+        title: 'AI requested human handoff',
+        body: latestQuestion
+          ? `Customer asked: "${latestQuestion.slice(0, 120)}"`
+          : 'Auto-reply escalated this conversation to a human agent.',
+      })
       return
     }
 

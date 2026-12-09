@@ -21,6 +21,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface RateLimitOptions {
   /** Max requests allowed in `windowMs`. */
@@ -92,6 +93,41 @@ export function checkRateLimit(
     reset: entry.resetAt,
     limit,
   };
+}
+
+/**
+ * Distributed fixed-window rate limiter backed by Postgres (`check_rate_limit_bucket` RPC).
+ * Automatically falls back to the in-memory `checkRateLimit` if the RPC is unavailable
+ * (e.g. migration 046 not yet applied or in unit test mocks).
+ */
+export async function checkRateLimitDistributed(
+  db: SupabaseClient,
+  key: string,
+  opts: RateLimitOptions
+): Promise<RateLimitResult> {
+  try {
+    const { data, error } = await db.rpc('check_rate_limit_bucket', {
+      p_key: key,
+      p_limit: opts.limit,
+      p_window_ms: opts.windowMs,
+    });
+    if (!error && Array.isArray(data) && data[0]) {
+      const row = data[0] as {
+        allowed: boolean;
+        remaining: number;
+        reset_at_ms: number;
+      };
+      return {
+        success: Boolean(row.allowed),
+        remaining: Number(row.remaining ?? 0),
+        reset: Number(row.reset_at_ms ?? Date.now() + opts.windowMs),
+        limit: opts.limit,
+      };
+    }
+  } catch {
+    // Fall back safely to process-local limiter when RPC isn't available
+  }
+  return checkRateLimit(key, opts);
 }
 
 /**

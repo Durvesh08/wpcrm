@@ -51,13 +51,13 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
     };
   }, [initialReminders]);
 
-  // Current real calendar week (6 days starting from today)
+  // Current real calendar week (6 days starting from today in LOCAL time)
   const dateTokens = useMemo(() => {
     const base = new Date();
     return Array.from({ length: 6 }, (_, i) => {
       const d = new Date(base);
       d.setDate(base.getDate() + i);
-      const dayKey = d.toISOString().split('T')[0];
+      const dayKey = format(d, 'yyyy-MM-dd');
       return {
         date: d,
         dayNum: d.getDate(),
@@ -69,7 +69,7 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
     });
   }, []);
 
-  // Filter ONLY valid upcoming future reminders (strictly due_at >= now, never old/past calls)
+  // Filter ONLY valid upcoming future scheduled reminders
   const upcomingReminders = useMemo(() => {
     const now = Date.now();
     return (reminders ?? []).filter((r) => {
@@ -81,10 +81,10 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
 
   const selectedDay = dateTokens[selectedDayIndex] ?? dateTokens[0];
 
-  // Real scheduled calls/meetings for the selected date
+  // Real scheduled calls/meetings for the selected local date
   const callsForSelectedDate = useMemo(() => {
     return upcomingReminders.filter((r) => {
-      const rKey = new Date(r.due_at).toISOString().split('T')[0];
+      const rKey = format(new Date(r.due_at), 'yyyy-MM-dd');
       return rKey === selectedDay.dayKey;
     });
   }, [upcomingReminders, selectedDay]);
@@ -121,7 +121,7 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
           {dateTokens.map((token, idx) => {
             const isSelected = idx === selectedDayIndex;
             const hasCallsOnDay = upcomingReminders.some(
-              (r) => new Date(r.due_at).toISOString().split('T')[0] === token.dayKey
+              (r) => format(new Date(r.due_at), 'yyyy-MM-dd') === token.dayKey
             );
 
             return (
@@ -168,8 +168,8 @@ export function BentoUpcomingFollowups({ initialReminders }: BentoUpcomingFollow
               </Link>
             </div>
           ) : (
-            <div className="space-y-2 max-h-24 overflow-y-auto">
-              {callsForSelectedDate.slice(0, 2).map((item) => (
+            <div className="space-y-2 max-h-28 overflow-y-auto">
+              {callsForSelectedDate.map((item) => (
                 <div
                   key={item.id}
                   className="rounded-lg border border-border/60 bg-card p-2.5 flex items-center justify-between text-xs"

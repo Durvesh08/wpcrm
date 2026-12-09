@@ -113,6 +113,15 @@ function validateOne(step: StepLike, path: string, issues: ValidationIssue[]): v
       }
       if (!nonEmpty(c.operand)) {
         issues.push({ path: `${path}.operand`, message: 'condition operand is required' })
+      } else if (
+        c.subject === 'contact_field' &&
+        !['name', 'phone', 'email', 'company', 'lead_stage', 'industry', 'location', 'marketing_opt_in_status'].includes(String(c.operand)) &&
+        !String(c.operand).startsWith('custom:')
+      ) {
+        issues.push({
+          path: `${path}.operand`,
+          message: `unsupported contact field "${String(c.operand)}"`,
+        })
       }
       break
     case 'send_webhook':

@@ -99,10 +99,17 @@ export default function CalendarPage() {
   const [assignedUserId, setAssignedUserId] = useState('');
   const [title, setTitle] = useState('');
   const [time, setTime] = useState('10:00');
+  const [contactSearch, setContactSearch] = useState('');
   const [meetingLocation, setMeetingLocation] = useState('');
   const [meetingUrl, setMeetingUrl] = useState('');
   const [reminderMinutesBefore, setReminderMinutesBefore] = useState('30');
   const [saving, setSaving] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,7 +124,9 @@ export default function CalendarPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    queueMicrotask(() => {
+      void load();
+    });
   }, [load]);
 
   useEffect(() => {
@@ -149,15 +158,28 @@ export default function CalendarPage() {
         .sort((a, b) => a.due_at.localeCompare(b.due_at)),
     [reminders, selectedDay]
   );
-  const openEvents = reminders.filter((item) => !item.completed_at).length;
-  const scheduledEvents = reminders.filter(
+  const openEvents = reminders.filter(
     (item) => (item.status ?? (item.completed_at ? 'completed' : 'scheduled')) === 'scheduled'
   ).length;
+  const scheduledEvents = openEvents;
   const overdueEvents = reminders.filter((item) => {
     const status = item.status ?? (item.completed_at ? 'completed' : 'scheduled');
-    return status === 'scheduled' && parseISO(item.due_at).getTime() < Date.now();
+    return status === 'scheduled' && parseISO(item.due_at).getTime() < nowMs;
   }).length;
-  const todayEvents = reminders.filter((item) => isToday(parseISO(item.due_at))).length;
+  const todayEvents = reminders.filter((item) => {
+    const status = item.status ?? (item.completed_at ? 'completed' : 'scheduled');
+    return status === 'scheduled' && isToday(parseISO(item.due_at));
+  }).length;
+
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter(
+      (c) =>
+        (c.name ?? '').toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q),
+    );
+  }, [contacts, contactSearch]);
 
   const assigneeName = (userId?: string | null) => {
     const profile = profiles.find((item) => item.user_id === userId);
@@ -224,8 +246,17 @@ export default function CalendarPage() {
       format(parseISO(item.due_at), 'HH:mm')
     );
     if (!nextTime) return;
-    const nextDueAt = new Date(`${format(selectedDay, 'yyyy-MM-dd')}T${nextTime}:00`);
-    if (Number.isNaN(nextDueAt.getTime())) return toast.error('Use valid time like 15:30');
+    const match = nextTime.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return toast.error('Use valid 24h time like 09:30 or 15:30');
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      return toast.error('Use valid 24h time like 09:30 or 15:30');
+    }
+    const padded = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    const itemDateStr = format(parseISO(item.due_at), 'yyyy-MM-dd');
+    const nextDueAt = new Date(`${itemDateStr}T${padded}:00`);
+    if (Number.isNaN(nextDueAt.getTime())) return toast.error('Invalid date/time');
     const response = await fetch('/api/reminders', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -502,17 +533,23 @@ export default function CalendarPage() {
               </select>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <label className="text-[11px] font-mono font-bold uppercase tracking-wider text-muted-foreground">
                 Contact
               </label>
+              <input
+                value={contactSearch}
+                onChange={(e) => setContactSearch(e.target.value)}
+                placeholder="Filter contacts by name or phone..."
+                className="h-9 w-full rounded-[12px] border border-border/80 bg-white/70 dark:bg-background/80 px-3 text-xs text-foreground placeholder:text-muted-foreground/60 outline-none focus:border-primary"
+              />
               <select
                 value={contactId}
                 onChange={(event) => setContactId(event.target.value)}
                 className="h-10 w-full rounded-[14px] border border-border/80 bg-white/70 dark:bg-background/80 px-3 text-xs text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all shadow-2xs"
               >
-                <option value="">Choose contact</option>
-                {contacts.map((contact) => (
+                <option value="">Choose contact ({filteredContacts.length})</option>
+                {filteredContacts.map((contact) => (
                   <option key={contact.id} value={contact.id}>
                     {contact.name || contact.phone}
                   </option>
@@ -690,7 +727,7 @@ export default function CalendarPage() {
                               {assigneeName(item.assigned_user_id)}
                             </span>
                           </div>
-                          {item.meeting_url && (
+                          {item.meeting_url && /^https?:\/\//i.test(item.meeting_url) && (
                             <a
                               href={item.meeting_url}
                               target="_blank"

@@ -122,6 +122,11 @@ export interface Contact {
   last_contacted_at?: string | null;
   next_follow_up_at?: string | null;
   conversation_summary?: string | null;
+  bsuid?: string | null;
+  marketing_opt_in_status?: 'opted_in' | 'opted_out' | 'pending';
+  utility_opt_in_status?: 'opted_in' | 'opted_out' | 'pending';
+  opted_out_at?: string | null;
+  timezone?: string | null;
   created_at: string;
   updated_at: string;
   /** Hydrated by queries that embed `contact_tags(tags(*))` (e.g. the
@@ -169,18 +174,26 @@ export interface ContactNote {
   created_at: string;
 }
 
-export type ConversationStatus = 'open' | 'pending' | 'closed';
+export type ConversationStatus = 'open' | 'pending' | 'closed' | 'snoozed';
 
 export interface Conversation {
   id: string;
   user_id: string;
+  account_id?: string;
   contact_id: string;
   status: ConversationStatus;
   is_pinned?: boolean;
   chat_label?: string | null;
-  assigned_agent_id?: string;
+  assigned_agent_id?: string | null;
   last_message_text?: string;
   last_message_at?: string;
+  last_customer_message_at?: string | null;
+  free_entry_point_expires_at?: string | null;
+  snoozed_until?: string | null;
+  sla_first_response_due_at?: string | null;
+  sla_next_response_due_at?: string | null;
+  sla_breached_at?: string | null;
+  first_responded_at?: string | null;
   unread_count: number;
   created_at: string;
   updated_at: string;
@@ -191,7 +204,13 @@ export interface Conversation {
 // Notifications (migration 027)
 // ============================================================
 
-export type NotificationType = 'conversation_assigned' | 'follow_up_due';
+export type NotificationType =
+  | 'conversation_assigned'
+  | 'follow_up_due'
+  | 'sla_breach'
+  | 'mention'
+  | 'payment_received'
+  | 'handoff_required';
 
 export interface Notification {
   id: string;
@@ -234,6 +253,9 @@ export interface Message {
   template_name?: string;
   message_id?: string;
   status: MessageStatus;
+  error_code?: string | null;
+  error_message?: string | null;
+  account_id?: string;
   created_at: string;
   reply_to_message_id?: string;
   /**
@@ -262,6 +284,7 @@ export interface WhatsAppConfig {
   id: string;
   user_id: string;
   phone_number_id: string;
+  display_phone_number?: string | null;
   waba_id?: string;
   access_token: string;
   verify_token?: string;

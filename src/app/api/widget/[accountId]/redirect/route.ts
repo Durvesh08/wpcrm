@@ -18,22 +18,35 @@ export async function GET(
 
   const { data: config, error } = await supabase
     .from('whatsapp_config')
-    .select('phone_number_id, access_token')
+    .select('phone_number_id, access_token, display_phone_number')
     .eq('account_id', accountId)
-    .single();
+    .maybeSingle();
 
   if (error || !config) {
     return new NextResponse('WhatsApp configuration not found.', { status: 404 });
   }
 
   try {
-    const accessToken = decrypt(config.access_token);
-    const phoneInfo = await verifyPhoneNumber({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
-    });
+    let rawPhone = (config as { display_phone_number?: string | null }).display_phone_number || '';
+    if (!rawPhone) {
+      const accessToken = decrypt(config.access_token);
+      const phoneInfo = await verifyPhoneNumber({
+        phoneNumberId: config.phone_number_id,
+        accessToken,
+      });
+      rawPhone = phoneInfo.display_phone_number;
+      if (rawPhone) {
+        void supabase
+          .from('whatsapp_config')
+          .update({ display_phone_number: rawPhone })
+          .eq('account_id', accountId);
+      }
+    }
 
-    const phone = phoneInfo.display_phone_number.replace(/\D/g, '');
+    const phone = rawPhone.replace(/\D/g, '');
+    if (!phone) {
+      return new NextResponse('WhatsApp display number unavailable.', { status: 503 });
+    }
 
     const waUrl = new URL(`https://wa.me/${phone}`);
     if (text) {

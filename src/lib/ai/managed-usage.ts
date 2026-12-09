@@ -1,95 +1,103 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-const AUTO_REPLY_LIMIT = 1000;
-const COPILOT_LIMIT = 15;
+export const MANAGED_AI_LIMITS = {
+  auto_reply: 1000,
+  copilot: 15,
+} as const;
 
-export type ManagedAiCreditKind = 'auto_reply' | 'copilot';
+export type ManagedCreditKind = keyof typeof MANAGED_AI_LIMITS;
 
+export interface WorkspaceManagedUsage {
+  copilotUsed: number;
+  copilotLimit: number;
+  autoReplyUsed: number;
+  autoReplyLimit: number;
+  resetAt: string | null;
+}
+
+/**
+ * Claim one managed AI credit from the workspace's pooled monthly quota,
+ * atomically resetting BOTH `copilot` and `auto_reply` counters when crossing
+ * the workspace subscription anniversary cycle.
+ */
 export async function claimManagedAiCredit(
   db: SupabaseClient,
+  accountId: string,
   userId: string,
-  kind: ManagedAiCreditKind,
+  kind: ManagedCreditKind,
 ): Promise<boolean> {
-  const limit =
-    kind === 'auto_reply'
-      ? AUTO_REPLY_LIMIT
-      : COPILOT_LIMIT;
+  const limit = MANAGED_AI_LIMITS[kind];
 
-  // 1. Check if the user's monthly subscription cycle has rolled over
-  try {
-    const { data: usageRow } = await db
-      .from('ai_usage_credits')
-      .select('managed_copilot_count, period_start, period_end, created_at')
-      .eq('user_id', userId)
-      .maybeSingle();
+  const { data: rpcRows, error: rpcErr } = await db.rpc('claim_workspace_ai_credit', {
+    p_account_id: accountId,
+    p_user_id: userId,
+    p_credit_kind: kind,
+    p_credit_limit: limit,
+  });
 
-    if (usageRow) {
-      const now = new Date();
-      let periodEnd = usageRow.period_end
-        ? new Date(usageRow.period_end)
-        : new Date(new Date(usageRow.created_at || now).setMonth(new Date(usageRow.created_at || now).getMonth() + 1));
-
-      if (now >= periodEnd) {
-        // Advance period to current month cycle and reset copilot count
-        let periodStart = new Date(periodEnd);
-        while (periodEnd <= now) {
-          periodStart = new Date(periodEnd);
-          periodEnd.setMonth(periodEnd.getMonth() + 1);
-        }
-
-        await db
-          .from('ai_usage_credits')
-          .update({
-            managed_copilot_count: 0,
-            period_start: periodStart.toISOString(),
-            period_end: periodEnd.toISOString(),
-            updated_at: now.toISOString(),
-          })
-          .eq('user_id', userId);
-      }
+  if (!rpcErr && rpcRows) {
+    const first = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (first && typeof first.allowed === 'boolean') {
+      return first.allowed;
     }
-  } catch (err) {
-    console.warn('[managed-ai] billing cycle rollover check skipped:', err);
   }
 
-  // 2. Call the database RPC to atomically claim the credit
-  let { data, error } = await db.rpc('claim_managed_ai_credit', {
+  // Fallback for older / unmigrated dev DBs
+  const { data: legacyAllowed, error: legacyErr } = await db.rpc('claim_managed_ai_credit', {
     target_user_id: userId,
     credit_kind: kind,
     credit_limit: limit,
   });
 
-  // If the database has an older RPC migration expecting 50, retry with 50 while checking <= 15
-  if (error && error.message?.includes('Invalid managed AI credit claim') && kind === 'copilot') {
-    const { data: currentUsage } = await db
-      .from('ai_usage_credits')
-      .select('managed_copilot_count')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    const used = currentUsage?.managed_copilot_count ?? 0;
-    if (used >= COPILOT_LIMIT) {
-      return false;
-    }
-
-    const retry = await db.rpc('claim_managed_ai_credit', {
-      target_user_id: userId,
-      credit_kind: kind,
-      credit_limit: 50,
-    });
-    if (!retry.error && retry.data === true) {
-      return true;
-    }
-  }
-
-  if (error) {
-    console.error('[managed-ai] credit claim failed:', error);
+  if (legacyErr) {
+    console.error('[ai credits] failed to claim credit:', rpcErr?.message ?? legacyErr.message);
     return false;
   }
-  return data === true;
+
+  return legacyAllowed === true;
 }
 
-export const MANAGED_AI_LIMITS = {
-  autoReply: AUTO_REPLY_LIMIT,
-  copilot: COPILOT_LIMIT,
-};
+export async function getManagedAiUsage(
+  db: SupabaseClient,
+  accountId: string,
+  userId: string,
+): Promise<WorkspaceManagedUsage> {
+  const { data: rpcRows, error: rpcErr } = await db.rpc('get_workspace_ai_usage', {
+    p_account_id: accountId,
+    p_user_id: userId,
+  });
+
+  if (!rpcErr && rpcRows) {
+    const row = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (row) {
+      return {
+        copilotUsed: Number(row.copilot_used ?? 0),
+        copilotLimit: MANAGED_AI_LIMITS.copilot,
+        autoReplyUsed: Number(row.auto_reply_used ?? 0),
+        autoReplyLimit: MANAGED_AI_LIMITS.auto_reply,
+        resetAt: typeof row.reset_at === 'string' ? row.reset_at : null,
+      };
+    }
+  }
+
+  // Graceful fallback to legacy row
+  const { data: row } = await db
+    .from('ai_usage_credits')
+    .select('managed_copilot_count, managed_auto_reply_count, last_reset_cycle')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  const lastReset = row?.last_reset_cycle ? new Date(row.last_reset_cycle as string) : null;
+  const resetAt =
+    lastReset && Number.isFinite(lastReset.getTime())
+      ? new Date(Date.UTC(lastReset.getUTCFullYear(), lastReset.getUTCMonth() + 1, lastReset.getUTCDate())).toISOString()
+      : null;
+
+  return {
+    copilotUsed: Number(row?.managed_copilot_count ?? 0),
+    copilotLimit: MANAGED_AI_LIMITS.copilot,
+    autoReplyUsed: Number(row?.managed_auto_reply_count ?? 0),
+    autoReplyLimit: MANAGED_AI_LIMITS.auto_reply,
+    resetAt,
+  };
+}

@@ -2,15 +2,24 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption';
 
-export async function GET() {
+function maskSecret(val: string | null): string | null {
+  if (!val) return null;
+  if (val.length <= 8) return '••••••••';
+  return `${val.slice(0, 6)}••••${val.slice(-4)}`;
+}
+
+export async function GET(request: Request) {
   try {
     const { supabase, accountId } = await requireRole('admin');
+    const url = new URL(request.url);
+    const providerParam = url.searchParams.get('provider') || 'stripe';
+    const provider = providerParam === 'razorpay' ? 'razorpay' : 'stripe';
 
     const { data, error } = await supabase
       .from('payment_configs')
       .select('*')
       .eq('account_id', accountId)
-      .eq('provider', 'stripe')
+      .eq('provider', provider)
       .maybeSingle();
 
     if (error) {
@@ -26,14 +35,14 @@ export async function GET() {
     }
 
     let apiKeyId = '';
-    let apiKeySecret = '';
-    let webhookSecret = null;
+    let apiKeySecretMasked: string | null = null;
+    let webhookSecretMasked: string | null = null;
 
     try {
       apiKeyId = decrypt(data.api_key_id);
-      apiKeySecret = decrypt(data.api_key_secret);
+      apiKeySecretMasked = maskSecret(decrypt(data.api_key_secret));
       if (data.webhook_secret) {
-        webhookSecret = decrypt(data.webhook_secret);
+        webhookSecretMasked = maskSecret(decrypt(data.webhook_secret));
       }
     } catch {
       return NextResponse.json(
@@ -47,8 +56,10 @@ export async function GET() {
         id: data.id,
         provider: data.provider,
         api_key_id: apiKeyId,
-        api_key_secret: apiKeySecret,
-        webhook_secret: webhookSecret,
+        has_api_key_secret: Boolean(data.api_key_secret),
+        api_key_secret_masked: apiKeySecretMasked,
+        has_webhook_secret: Boolean(data.webhook_secret),
+        webhook_secret_masked: webhookSecretMasked,
         is_active: data.is_active,
       },
     });
@@ -67,12 +78,12 @@ export async function POST(request: Request) {
     }
 
     const provider = body.provider || 'stripe';
-    if (provider !== 'stripe') {
-      return NextResponse.json({ error: 'Only stripe is supported currently' }, { status: 400 });
+    if (provider !== 'stripe' && provider !== 'razorpay') {
+      return NextResponse.json({ error: 'Provider must be stripe or razorpay' }, { status: 400 });
     }
 
     // if not provided, check if we're updating existing
-    let { data: existing, error: existingError } = await supabase
+    const { data: existing, error: existingError } = await supabase
       .from('payment_configs')
       .select('id, api_key_id, api_key_secret, webhook_secret')
       .eq('account_id', accountId)

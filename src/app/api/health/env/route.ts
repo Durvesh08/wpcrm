@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { requireRole } from '@/lib/auth/account';
 
 type EnvCheck = {
   name: string;
@@ -73,8 +74,13 @@ function check(name: EnvName): EnvCheck {
 
 export async function GET() {
   const checks = [...REQUIRED, ...OPTIONAL].map(check);
-  return NextResponse.json({
-    ok: checks.every((item) => (!item.required || item.present) && item.valid),
-    checks,
-  });
+  const ok = checks.every((item) => (!item.required || item.present) && item.valid);
+
+  // Only reveal detailed environment diagnostics to signed-in workspace admins.
+  try {
+    await requireRole('admin');
+    return NextResponse.json({ ok, checks });
+  } catch {
+    return NextResponse.json({ ok });
+  }
 }

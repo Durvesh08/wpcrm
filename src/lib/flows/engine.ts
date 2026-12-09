@@ -33,6 +33,7 @@
  */
 
 import { supabaseAdmin } from "./admin-client";
+import { isDeliverableUrl } from "@/lib/webhooks/ssrf";
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
@@ -116,7 +117,8 @@ export function isAutoAdvancing(node_type: string): boolean {
     node_type === "send_message" ||
     node_type === "send_media" ||
     node_type === "condition" ||
-    node_type === "set_tag"
+    node_type === "set_tag" ||
+    node_type === "http_fetch"
   );
 }
 
@@ -303,9 +305,37 @@ async function isDuplicateInbound(
     .from("flow_run_events")
     .select("id", { count: "exact", head: true })
     .in("flow_run_id", runIds)
-    .eq("event_type", "reply_received")
+    .in("event_type", ["started", "reply_received"])
     .filter("payload->>meta_message_id", "eq", metaMessageId);
   return (count ?? 0) > 0;
+}
+
+export function validateCollectedInput(
+  value: string,
+  validation?: "any" | "email" | "phone" | "regex",
+  regex?: string,
+): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  switch (validation) {
+    case "email":
+      return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+    case "phone": {
+      const digits = trimmed.replace(/[\s\-().]/g, "");
+      return /^\+?[1-9]\d{6,14}$/.test(digits);
+    }
+    case "regex": {
+      if (!regex || regex.length > 200) return true;
+      try {
+        return new RegExp(regex).test(trimmed);
+      } catch {
+        return false;
+      }
+    }
+    case "any":
+    default:
+      return true;
+  }
 }
 
 async function findEntryFlow(
@@ -358,22 +388,23 @@ async function sendButtonsAndSuspend(
   node: FlowNodeRow,
 ): Promise<{ outcome: "advanced"; node_key: string }> {
   const cfg = node.config as unknown as SendButtonsNodeConfig;
+  const bodyText = interpolateVars(cfg.text, run.vars);
+  const headerText = cfg.header_text ? interpolateVars(cfg.header_text, run.vars) : undefined;
+  const footerText = cfg.footer_text ? interpolateVars(cfg.footer_text, run.vars) : undefined;
   const { whatsapp_message_id } = await engineSendInteractiveButtons({
     accountId: run.account_id,
     userId: run.user_id,
     conversationId: run.conversation_id!,
     contactId: run.contact_id!,
-    bodyText: cfg.text,
-    headerText: cfg.header_text,
-    footerText: cfg.footer_text,
-    buttons: cfg.buttons.map((b) => ({ id: b.reply_id, title: b.title })),
+    bodyText,
+    headerText,
+    footerText,
+    buttons: cfg.buttons.map((b) => ({ id: b.reply_id, title: interpolateVars(b.title, run.vars) })),
   });
   await logEvent(db, run.id, "message_sent", node.node_key, {
     node_type: "send_buttons",
     whatsapp_message_id,
   });
-  // Look up our internal message id so we can stash it on the run.
-  // Cheap — indexed on `messages.message_id`.
   const { data: msg } = await db
     .from("messages")
     .select("id")
@@ -394,21 +425,25 @@ async function sendListAndSuspend(
   node: FlowNodeRow,
 ): Promise<{ outcome: "advanced"; node_key: string }> {
   const cfg = node.config as unknown as SendListNodeConfig;
+  const bodyText = interpolateVars(cfg.text, run.vars);
+  const buttonLabel = interpolateVars(cfg.button_label, run.vars);
+  const headerText = cfg.header_text ? interpolateVars(cfg.header_text, run.vars) : undefined;
+  const footerText = cfg.footer_text ? interpolateVars(cfg.footer_text, run.vars) : undefined;
   const { whatsapp_message_id } = await engineSendInteractiveList({
     accountId: run.account_id,
     userId: run.user_id,
     conversationId: run.conversation_id!,
     contactId: run.contact_id!,
-    bodyText: cfg.text,
-    buttonLabel: cfg.button_label,
-    headerText: cfg.header_text,
-    footerText: cfg.footer_text,
+    bodyText,
+    buttonLabel,
+    headerText,
+    footerText,
     sections: cfg.sections.map((s) => ({
-      title: s.title,
+      title: s.title ? interpolateVars(s.title, run.vars) : undefined,
       rows: s.rows.map((r) => ({
         id: r.reply_id,
-        title: r.title,
-        description: r.description,
+        title: interpolateVars(r.title, run.vars),
+        description: r.description ? interpolateVars(r.description, run.vars) : undefined,
       })),
     })),
   });
@@ -436,20 +471,52 @@ async function executeHandoff(
   node: FlowNodeRow,
 ): Promise<void> {
   const cfg = node.config as { assign_to?: string; note?: string };
+  const resolvedNote = cfg.note ? interpolateVars(cfg.note, run.vars) : null;
+  let validAssignee: string | null = null;
+  if (cfg.assign_to) {
+    const { data: member } = await db
+      .from("profiles")
+      .select("user_id")
+      .eq("account_id", run.account_id)
+      .eq("user_id", cfg.assign_to)
+      .maybeSingle();
+    if (member) validAssignee = cfg.assign_to;
+  }
   const convUpdate: Record<string, unknown> = {
     status: "pending",
     updated_at: new Date().toISOString(),
   };
-  if (cfg.assign_to) convUpdate.assigned_agent_id = cfg.assign_to;
+  if (validAssignee) convUpdate.assigned_agent_id = validAssignee;
   if (run.conversation_id) {
     await db
       .from("conversations")
       .update(convUpdate)
       .eq("id", run.conversation_id);
+    if (resolvedNote) {
+      await db.from("messages").insert({
+        account_id: run.account_id,
+        conversation_id: run.conversation_id,
+        sender_type: "bot",
+        content_type: "note",
+        content_text: `Bot handoff: ${resolvedNote}`,
+        message_id: `handoff-${run.id}-${Date.now()}`,
+        status: "sent",
+      });
+    }
+    const recipientUserId = validAssignee ?? run.user_id;
+    await db.from("notifications").insert({
+      account_id: run.account_id,
+      user_id: recipientUserId,
+      type: "handoff_required",
+      conversation_id: run.conversation_id,
+      contact_id: run.contact_id,
+      title: "Chatbot handoff required",
+      body: resolvedNote || "A customer flow requested human assistance.",
+    });
   }
   await logEvent(db, run.id, "handoff", node.node_key, {
-    note: cfg.note ?? null,
-    assigned_to: cfg.assign_to ?? null,
+    note: resolvedNote,
+    assigned_to: validAssignee,
   });
   await endRun(db, run.id, "handed_off", "handoff_node");
 }
@@ -634,13 +701,27 @@ async function advanceFromNodeKey(
       continue;
     }
     if (node.node_type === "collect_input") {
-      // Send the prompt and suspend. Customer's next TEXT reply will
-      // wake us up via handleReplyForActiveRun's collect_input branch.
+      // Acquire optimistic lock BEFORE sending the prompt so two racing
+      // webhooks can't both dispatch prompts to the customer.
+      const advanced = await advanceCurrentNodeKey(
+        db,
+        run.id,
+        run.current_node_key,
+        node.node_key,
+      );
+      if (!advanced) {
+        await logEvent(db, run.id, "error", node.node_key, {
+          reason: "lost_race_during_advance",
+        });
+        return { outcome: "advanced" };
+      }
+      run.current_node_key = node.node_key;
+
       const cfg = node.config as unknown as CollectInputNodeConfig;
       try {
         const { whatsapp_message_id } = await engineSendText({
           accountId: run.account_id,
-    userId: run.user_id,
+          userId: run.user_id,
           conversationId: run.conversation_id!,
           contactId: run.contact_id!,
           text: interpolateVars(cfg.prompt_text, run.vars),
@@ -667,17 +748,6 @@ async function advanceFromNodeKey(
         });
         await endRun(db, run.id, "failed", "collect_input_prompt_failed");
         return { outcome: "completed" };
-      }
-      const advanced = await advanceCurrentNodeKey(
-        db,
-        run.id,
-        run.current_node_key,
-        node.node_key,
-      );
-      if (!advanced) {
-        await logEvent(db, run.id, "error", node.node_key, {
-          reason: "lost_race_during_advance",
-        });
       }
       return { outcome: "advanced" };
     }
@@ -707,6 +777,15 @@ async function advanceFromNodeKey(
     if (node.node_type === "set_tag") {
       const cfg = node.config as unknown as SetTagNodeConfig;
       try {
+        const { data: tagOwned } = await db
+          .from("tags")
+          .select("id")
+          .eq("id", cfg.tag_id)
+          .eq("account_id", run.account_id)
+          .maybeSingle();
+        if (!tagOwned) {
+          throw new Error("tag_not_in_account");
+        }
         if (cfg.mode === "add") {
           await db
             .from("contact_tags")
@@ -722,8 +801,6 @@ async function advanceFromNodeKey(
             .eq("tag_id", cfg.tag_id);
         }
       } catch (err) {
-        // Non-fatal — log + advance. A tag-write failure shouldn't
-        // strand the customer mid-flow.
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "set_tag_failed",
           detail: err instanceof Error ? err.message : String(err),
@@ -733,8 +810,6 @@ async function advanceFromNodeKey(
       continue;
     }
     if (node.node_type === "send_buttons") {
-      await sendButtonsAndSuspend(db, run, node);
-      // Persist the new current_node_key via optimistic UPDATE.
       const advanced = await advanceCurrentNodeKey(
         db,
         run.id,
@@ -745,11 +820,22 @@ async function advanceFromNodeKey(
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "lost_race_during_advance",
         });
+        return { outcome: "advanced" };
+      }
+      run.current_node_key = node.node_key;
+      try {
+        await sendButtonsAndSuspend(db, run, node);
+      } catch (err) {
+        await logEvent(db, run.id, "error", node.node_key, {
+          reason: "send_buttons_failed",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        await endRun(db, run.id, "failed", "send_buttons_failed");
+        return { outcome: "completed" };
       }
       return { outcome: "advanced" };
     }
     if (node.node_type === "send_list") {
-      await sendListAndSuspend(db, run, node);
       const advanced = await advanceCurrentNodeKey(
         db,
         run.id,
@@ -760,12 +846,89 @@ async function advanceFromNodeKey(
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "lost_race_during_advance",
         });
+        return { outcome: "advanced" };
+      }
+      run.current_node_key = node.node_key;
+      try {
+        await sendListAndSuspend(db, run, node);
+      } catch (err) {
+        await logEvent(db, run.id, "error", node.node_key, {
+          reason: "send_list_failed",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        await endRun(db, run.id, "failed", "send_list_failed");
+        return { outcome: "completed" };
       }
       return { outcome: "advanced" };
     }
     if (node.node_type === "handoff") {
       await executeHandoff(db, run, node);
       return { outcome: "handed_off" };
+    }
+    if ((node.node_type as string) === "http_fetch") {
+      const cfg = node.config as {
+        url?: string;
+        method?: "GET" | "POST";
+        headers?: Record<string, string>;
+        body_template?: string;
+        save_as?: string;
+        next_node_key?: string;
+        error_next_key?: string;
+      };
+      let succeeded = false;
+      try {
+        const resolvedUrl = cfg.url ? interpolateVars(cfg.url, run.vars) : "";
+        if (!resolvedUrl || !(await isDeliverableUrl(resolvedUrl))) {
+          throw new Error("http_fetch URL blocked or invalid");
+        }
+        const headers: Record<string, string> = {};
+        if (cfg.headers) {
+          for (const [k, v] of Object.entries(cfg.headers)) {
+            headers[k] = interpolateVars(String(v), run.vars);
+          }
+        }
+        const method = cfg.method === "POST" ? "POST" : "GET";
+        const body =
+          method === "POST" && cfg.body_template
+            ? interpolateVars(cfg.body_template, run.vars)
+            : undefined;
+        if (body && !headers["content-type"] && !headers["Content-Type"]) {
+          headers["Content-Type"] = "application/json";
+        }
+        const res = await fetch(resolvedUrl, {
+          method,
+          headers,
+          body,
+          redirect: "manual",
+          signal: AbortSignal.timeout(8_000),
+        });
+        const text = await res.text();
+        let parsed: unknown = text;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          // Non-JSON text payload stays a string
+        }
+        if (cfg.save_as) {
+          const nextVars = {
+            ...run.vars,
+            [cfg.save_as]: parsed,
+            [`${cfg.save_as}_status`]: res.status,
+          };
+          await db.from("flow_runs").update({ vars: nextVars }).eq("id", run.id);
+          run.vars = nextVars;
+        }
+        succeeded = res.ok;
+      } catch (err) {
+        await logEvent(db, run.id, "error", node.node_key, {
+          reason: "http_fetch_failed",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      currentKey = succeeded
+        ? (cfg.next_node_key ?? null)
+        : (cfg.error_next_key ?? cfg.next_node_key ?? null);
+      continue;
     }
     if (node.node_type === "end") {
       await logEvent(db, run.id, "completed", node.node_key);
@@ -837,25 +1000,23 @@ export async function dispatchInboundToFlows(
       input.contactId,
     );
 
-    // Idempotency — only matters if there's already a run for this
-    // contact. For new runs, the partial unique index catches duplicate
-    // starts at INSERT time.
+    // Deduplicate webhook retries across BOTH active and recently finished runs
+    // so a fast retry of an entry message cannot start a second flow run.
+    const dupe = await isDuplicateInbound(
+      db,
+      input.accountId,
+      input.contactId,
+      input.message.meta_message_id,
+    );
+    if (dupe) {
+      return {
+        consumed: true,
+        ...(activeRun ? { flow_run_id: activeRun.id } : {}),
+        outcome: "duplicate_inbound_ignored",
+      };
+    }
+
     if (activeRun) {
-      const dupe = await isDuplicateInbound(
-        db,
-        input.accountId,
-        input.contactId,
-        input.message.meta_message_id,
-      );
-      if (dupe) {
-        return {
-          consumed: true,
-          flow_run_id: activeRun.id,
-          outcome: "duplicate_inbound_ignored",
-        };
-      }
-      // One SELECT for the whole flow's nodes — advance loop is now
-      // in-memory. See loadAllNodes.
       const nodes = await loadAllNodes(db, activeRun.flow_id);
       return handleReplyForActiveRun(db, activeRun, input.message, nodes);
     }
@@ -936,7 +1097,8 @@ async function handleReplyForActiveRun(
   ) {
     const cfg = currentNode.config as unknown as CollectInputNodeConfig;
     const captured = message.text.trim();
-    if (captured.length > 0 && cfg.var_key) {
+    const isValid = validateCollectedInput(captured, cfg.validation, cfg.regex);
+    if (isValid && cfg.var_key) {
       // Persist captured value + reset reprompt count atomically.
       const newVars = { ...run.vars, [cfg.var_key]: captured };
       const { error: capErr } = await db

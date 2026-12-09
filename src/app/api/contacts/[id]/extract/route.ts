@@ -7,198 +7,14 @@ import { AiError } from '@/lib/ai/types';
 import { claimManagedAiCredit, MANAGED_AI_LIMITS } from '@/lib/ai/managed-usage';
 import { calculateLeadScore } from '@/lib/contacts/lead-scoring';
 import { parseBookingDateTime } from '@/lib/ai/booking-parser';
-
-type ExtractedLeadProfile = {
-  name?: string | null;
-  company?: string | null;
-  industry?: string | null;
-  business_type?: string | null;
-  requirement?: string | null;
-  problem?: string | null;
-  desired_outcome?: string | null;
-  budget?: string | null;
-  timeline?: string | null;
-  location?: string | null;
-  decision_maker?: string | null;
-  lead_source?: string | null;
-  next_follow_up_at?: string | null;
-  conversation_summary?: string | null;
-};
-
-const TEXT_FIELDS: Array<keyof ExtractedLeadProfile> = [
-  'name',
-  'company',
-  'industry',
-  'business_type',
-  'requirement',
-  'problem',
-  'desired_outcome',
-  'budget',
-  'timeline',
-  'location',
-  'decision_maker',
-  'lead_source',
-  'conversation_summary',
-];
+import {
+  extractJsonObject,
+  TEXT_FIELDS,
+  type ExtractedLeadProfile,
+} from '@/lib/contacts/extract-json';
 
 function cleanText(value: unknown, max = 800) {
   return typeof value === 'string' ? value.trim().slice(0, max) || null : null;
-}
-
-function escapeNewlinesInsideStrings(jsonStr: string): string {
-  let result = '';
-  let inString = false;
-  let isEscaped = false;
-
-  for (let i = 0; i < jsonStr.length; i++) {
-    const char = jsonStr[i];
-
-    if (char === '"' && !isEscaped) {
-      inString = !inString;
-      result += char;
-    } else if (inString) {
-      if (char === '\n') {
-        result += '\\n';
-      } else if (char === '\r') {
-        result += '\\r';
-      } else if (char === '\t') {
-        result += '\\t';
-      } else {
-        result += char;
-      }
-    } else {
-      result += char;
-    }
-
-    if (char === '\\' && !isEscaped) {
-      isEscaped = true;
-    } else {
-      isEscaped = false;
-    }
-  }
-
-  return result;
-}
-
-export function extractJsonObject(text: string): Record<string, unknown> | null {
-  if (!text || typeof text !== 'string') return null;
-
-  // 1. Try matching markdown code fence
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
-  let candidate = (fenced ?? text).trim();
-
-  // 2. Find outermost JSON object
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    candidate = candidate.slice(start, end + 1);
-  } else if (start >= 0) {
-    candidate = candidate.slice(start);
-  } else {
-    const rawStart = text.indexOf('{');
-    const rawEnd = text.lastIndexOf('}');
-    if (rawStart >= 0 && rawEnd > rawStart) {
-      candidate = text.slice(rawStart, rawEnd + 1);
-    }
-  }
-
-  // 3. Direct JSON.parse
-  try {
-    const parsed = JSON.parse(candidate);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      if (parsed.profile && typeof parsed.profile === 'object' && !Array.isArray(parsed.profile)) {
-        return parsed.profile as Record<string, unknown>;
-      }
-      if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
-        return parsed.data as Record<string, unknown>;
-      }
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Proceed to repair
-  }
-
-  // 4. Repair common LLM syntax flaws
-  let repaired = candidate;
-
-  // 4a. Replace Python / non-standard JSON literals
-  repaired = repaired
-    .replace(/:\s*None\b/g, ': null')
-    .replace(/:\s*True\b/g, ': true')
-    .replace(/:\s*False\b/g, ': false')
-    .replace(/:\s*undefined\b/g, ': null');
-
-  // 4b. Strip trailing commas before closing braces/brackets
-  repaired = repaired.replace(/,\s*([}\]])/g, '$1');
-
-  // 4c. Escape raw unescaped newlines/tabs inside double-quoted string literals
-  repaired = escapeNewlinesInsideStrings(repaired);
-
-  // 4d. Fix single-quoted properties and values if present
-  if (repaired.includes("'")) {
-    repaired = repaired.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_m, content) => {
-      return `"${content.replace(/"/g, '\\"')}"`;
-    });
-  }
-
-  // 4e. Ensure matching braces if response was cut off
-  const openBraces = (repaired.match(/\{/g) || []).length;
-  const closeBraces = (repaired.match(/\}/g) || []).length;
-  if (openBraces > closeBraces) {
-    const quotes = (repaired.match(/"/g) || []).length;
-    if (quotes % 2 !== 0) {
-      repaired += '"';
-    }
-    repaired += '}'.repeat(openBraces - closeBraces);
-  }
-
-  try {
-    const parsed = JSON.parse(repaired);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      if (parsed.profile && typeof parsed.profile === 'object' && !Array.isArray(parsed.profile)) {
-        return parsed.profile as Record<string, unknown>;
-      }
-      if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
-        return parsed.data as Record<string, unknown>;
-      }
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Proceed to regex fallback
-  }
-
-  // 5. Fallback: regex field extraction for known CRM fields
-  const fallbackResult: Record<string, unknown> = {};
-  let foundAny = false;
-
-const ALL_PROFILE_FIELDS: Array<keyof ExtractedLeadProfile> = [
-  ...TEXT_FIELDS,
-  'next_follow_up_at',
-];
-
-  for (const field of ALL_PROFILE_FIELDS) {
-    const re = new RegExp(
-      `["']?${field}["']?\\s*:\\s*(?:"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"|'([^'\\\\]*(?:\\\\.[^'\\\\]*)*)'|null|None|([^,}\\n]+))`,
-      'i'
-    );
-    const m = text.match(re);
-    if (m) {
-      foundAny = true;
-      const val =
-        m[1] ??
-        m[2] ??
-        (m[3]?.trim().toLowerCase() === 'null' || m[3]?.trim().toLowerCase() === 'none'
-          ? null
-          : m[3]?.trim());
-      fallbackResult[field] = val || null;
-    }
-  }
-
-  if (foundAny) {
-    return fallbackResult;
-  }
-
-  return null;
 }
 
 function normalizeProfile(raw: Record<string, unknown>, contextMessages?: string): ExtractedLeadProfile {
@@ -313,7 +129,7 @@ export async function POST(
       );
     }
     if (config.managedAi) {
-      const hasCredit = await claimManagedAiCredit(supabase, userId, 'copilot');
+      const hasCredit = await claimManagedAiCredit(supabase, accountId, userId, 'copilot');
       if (!hasCredit) {
         return NextResponse.json(
           {
@@ -326,17 +142,29 @@ export async function POST(
     }
 
     const nowIso = new Date().toISOString();
-    const istTime = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().replace('Z', '+05:30');
+    const { data: aiRow } = await supabase
+      .from('ai_configs')
+      .select('workspace_timezone, preferred_language')
+      .eq('account_id', accountId)
+      .maybeSingle();
+    const workspaceTz = (aiRow?.workspace_timezone as string | undefined) || 'UTC';
+    const localTime = (() => {
+      try {
+        return new Date().toLocaleString('en-US', { timeZone: workspaceTz, hour12: false });
+      } catch {
+        return nowIso;
+      }
+    })();
 
     const systemPrompt = [
       'Extract sales CRM facts from the WhatsApp conversation. Return JSON only. No markdown, no explanation.',
       'Only use the supplied contact and message data. If a value is unknown, return null.',
-      `Current reference time: ${nowIso} (IST: ${istTime}).`,
+      `Current reference time: ${nowIso} (Workspace ${workspaceTz}: ${localTime}).`,
       'Use this exact JSON shape: {"name": string|null, "company": string|null, "industry": string|null, "business_type": string|null, "requirement": string|null, "problem": string|null, "desired_outcome": string|null, "budget": string|null, "timeline": string|null, "location": string|null, "decision_maker": string|null, "lead_source": string|null, "next_follow_up_at": string|null, "conversation_summary": string|null}.',
       'Rules:',
-      '- For industry, capture specific niches like "Trading", "Share Market", "Real Estate", "Healthcare", "Restaurant", "Finance", "D2C".',
-      '- For requirement, capture specific services like "Meta Ads", "Google Ads", "Automation", "Web Dev", "App Dev" (NEVER use generic "Ads Agency" when Meta Ads or Facebook Ads was requested).',
-      '- For next_follow_up_at, return a valid UTC ISO-8601 date string if a future call or follow-up was confirmed (e.g. "kal din me 12 baje" is tomorrow 12:00 PM IST). Otherwise null.',
+      '- Infer industry and requirement accurately from whatever domain the customer describes (SaaS, Real Estate, Healthcare, E-commerce, Agency, Finance, Trading, Retail, Services, etc.).',
+      '- For next_follow_up_at, return a valid UTC ISO-8601 timestamp if a future call or follow-up was confirmed. Otherwise null.',
+      '- Preserve any confirmed details without inventing unstated facts.',
       '- Keep conversation_summary under 90 words on a single line without raw unescaped newlines.',
       `Existing contact data:\n${JSON.stringify(contact)}`,
       `Recent conversation, oldest first:\n${messages}`,
@@ -350,19 +178,29 @@ export async function POST(
 
     let parsed = extractJsonObject(text);
     if (!parsed) {
-      console.warn('[contacts/extract] Direct JSON parsing failed, running intelligent message fallback. AI text was:', text);
+      console.warn('[contacts/extract] Direct JSON parsing failed, running intelligent message fallback.');
       parsed = {
-        industry: /\b(share\s*market|trading)\b/i.test(messages) ? 'Trading' : null,
-        requirement: /\b(meta ads?|facebook ads?)\b/i.test(messages) ? 'Meta Ads' : null,
         conversation_summary: cleanText(messages.split('\n').slice(-4).join(' ').slice(0, 300)),
         next_follow_up_at: parseBookingDateTime(messages),
       };
     }
 
     const extracted = normalizeProfile(parsed, messages);
-    const priority = calculateLeadScore(extracted);
+    const merged: ExtractedLeadProfile = { ...extracted };
+    // Non-destructive merge: keep curated existing CRM values when extraction didn't improve or returned null.
+    for (const field of TEXT_FIELDS) {
+      const existingVal = (contact as Record<string, unknown>)[field];
+      if (!merged[field] && typeof existingVal === 'string' && existingVal.trim()) {
+        merged[field] = existingVal;
+      }
+    }
+    if (!merged.next_follow_up_at && contact.next_follow_up_at) {
+      merged.next_follow_up_at = contact.next_follow_up_at as string;
+    }
+
+    const priority = calculateLeadScore(merged);
     const updates = {
-      ...extracted,
+      ...merged,
       lead_score: priority.score,
       lead_stage: priority.stage,
       updated_at: new Date().toISOString(),
@@ -377,7 +215,37 @@ export async function POST(
       .single();
     if (updateError) throw updateError;
 
-    return NextResponse.json({ contact: updated, extracted, lead_score: priority.score, lead_stage: priority.stage });
+    // Auto-create a Calendar reminder if an upcoming follow-up timestamp was newly extracted.
+    if (
+      extracted.next_follow_up_at &&
+      extracted.next_follow_up_at !== contact.next_follow_up_at &&
+      Date.parse(extracted.next_follow_up_at) > Date.now()
+    ) {
+      const { count: existingUpcoming } = await supabase
+        .from('follow_up_reminders')
+        .select('id', { count: 'exact', head: true })
+        .eq('account_id', accountId)
+        .eq('contact_id', id)
+        .eq('status', 'scheduled');
+      if ((existingUpcoming ?? 0) === 0) {
+        await supabase.from('follow_up_reminders').insert({
+          account_id: accountId,
+          contact_id: id,
+          conversation_id: conversationIds[0] ?? null,
+          user_id: userId,
+          assigned_user_id: userId,
+          kind: 'follow_up',
+          title: merged.requirement
+            ? `Follow-up: ${merged.requirement}`
+            : `Follow-up with ${merged.name || 'lead'}`,
+          due_at: extracted.next_follow_up_at,
+          status: 'scheduled',
+          reminder_minutes_before: 30,
+        });
+      }
+    }
+
+    return NextResponse.json({ contact: updated, extracted: merged, lead_score: priority.score, lead_stage: priority.stage });
   } catch (error) {
     if (error instanceof AiError) {
       return NextResponse.json(

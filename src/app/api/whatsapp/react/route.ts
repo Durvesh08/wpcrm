@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
-import { sanitizePhoneForMeta } from '@/lib/whatsapp/phone-utils';
+import { phoneVariants, sanitizePhoneForMeta } from '@/lib/whatsapp/phone-utils';
 import {
-  checkRateLimit,
+  checkRateLimitDistributed,
   rateLimitResponse,
   RATE_LIMITS,
 } from '@/lib/rate-limit';
@@ -20,38 +20,21 @@ import {
  */
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient();
+    const { supabase, userId, accountId } = await requireRole('agent');
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const limit = checkRateLimit(`react:${user.id}`, RATE_LIMITS.react);
+    const limit = await checkRateLimitDistributed(
+      supabase,
+      `react:${userId}`,
+      RATE_LIMITS.react
+    );
     if (!limit.success) {
       return rateLimitResponse(limit);
     }
 
-    // Resolve the caller's account_id so conversation + whatsapp_config
-    // lookups work for teammates who didn't author the rows directly.
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('account_id')
-      .eq('user_id', user.id)
-      .maybeSingle();
-    const accountId = profile?.account_id as string | undefined;
-    if (!accountId) {
-      return NextResponse.json(
-        { error: 'Your profile is not linked to an account.' },
-        { status: 403 },
-      );
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
     }
-
-    const body = await request.json();
     const { message_id, emoji } = body as {
       message_id?: string;
       emoji?: string;
@@ -67,7 +50,7 @@ export async function POST(request: Request) {
     // Resolve target message + its conversation; verify ownership.
     const { data: targetMessage, error: msgError } = await supabase
       .from('messages')
-      .select('id, message_id, conversation_id')
+      .select('id, message_id, content_type, conversation_id')
       .eq('id', message_id)
       .maybeSingle();
 
@@ -75,11 +58,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Message not found' }, { status: 404 });
     }
 
-    if (!targetMessage.message_id) {
-      // No Meta ID yet — usually a sending/failed agent message. We can't
-      // tell Meta to react to a message it never received.
+    if (
+      targetMessage.content_type === 'note' ||
+      !targetMessage.message_id ||
+      targetMessage.message_id.startsWith('note-')
+    ) {
       return NextResponse.json(
-        { error: 'Cannot react to a message that has not been sent to WhatsApp' },
+        { error: 'Cannot react to an internal note or unsent message' },
         { status: 400 },
       );
     }
@@ -124,15 +109,31 @@ export async function POST(request: Request) {
 
     const accessToken = decrypt(config.access_token);
     const sanitizedPhone = sanitizePhoneForMeta(contact.phone);
+    const variants = phoneVariants(sanitizedPhone);
 
     try {
-      await sendReactionMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
-        to: sanitizedPhone,
-        targetMessageId: targetMessage.message_id,
-        emoji,
-      });
+      let sent = false;
+      let lastMetaErr: unknown = null;
+      for (const toVariant of variants) {
+        try {
+          await sendReactionMessage({
+            phoneNumberId: config.phone_number_id,
+            accessToken,
+            to: toVariant,
+            targetMessageId: targetMessage.message_id,
+            emoji,
+          });
+          sent = true;
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (!msg.includes('131030') && !/not in allowed list/i.test(msg)) {
+            throw err;
+          }
+          lastMetaErr = err;
+        }
+      }
+      if (!sent && lastMetaErr) throw lastMetaErr;
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unknown Meta API error';
@@ -150,7 +151,7 @@ export async function POST(request: Request) {
         .delete()
         .eq('message_id', targetMessage.id)
         .eq('actor_type', 'agent')
-        .eq('actor_id', user.id);
+        .eq('actor_id', userId);
 
       if (delError) {
         console.error('[whatsapp/react] DB delete failed:', delError.message);
@@ -167,7 +168,7 @@ export async function POST(request: Request) {
           message_id: targetMessage.id,
           conversation_id: targetMessage.conversation_id,
           actor_type: 'agent',
-          actor_id: user.id,
+          actor_id: userId,
           emoji,
         },
         { onConflict: 'message_id,actor_type,actor_id' },
@@ -184,10 +185,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('Error in WhatsApp react POST:', error);
-    return NextResponse.json(
-      { error: 'Failed to react to message' },
-      { status: 500 },
-    );
+    return toErrorResponse(error);
   }
 }

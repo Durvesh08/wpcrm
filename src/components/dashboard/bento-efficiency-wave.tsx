@@ -91,7 +91,10 @@ export function BentoEfficiencyWave({
       }
 
       if (firstHalf === 0) {
-        return { deltaLabel: `+${secondHalf * 10}%`, subtitle: 'New conversation surge' };
+        return {
+          deltaLabel: `+${secondHalf}`,
+          subtitle: `${secondHalf} message${secondHalf === 1 ? '' : 's'} this period`,
+        };
       }
 
       const pct = Math.round(((secondHalf - firstHalf) / firstHalf) * 100);

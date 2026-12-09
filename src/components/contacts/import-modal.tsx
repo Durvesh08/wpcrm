@@ -224,19 +224,24 @@ export function ImportModal({
       const { unique, duplicates: inFileDupes } = dedupeByPhone(parsedRows);
       skipped += inFileDupes;
 
-      // 2) Skip numbers already in this account. One read of the
-      //    generated `phone_normalized` column (migration 022) → Set.
-      const { data: existingRows } = await supabase
-        .from('contacts')
-        .select('phone_normalized')
-        .eq('account_id', accountId);
-      const existing = new Set(
-        (existingRows ?? [])
-          .map(
-            (r) => (r as { phone_normalized: string | null }).phone_normalized
-          )
-          .filter((p): p is string => !!p)
+      // 2) Skip numbers already in this account. Query normalized keys in
+      //    batches so accounts with >1,000 contacts never hit PostgREST's cap.
+      const existing = new Set<string>();
+      const candidateKeys = Array.from(
+        new Set(unique.map((row) => normalizeKey(row.phone)).filter(Boolean))
       );
+      for (let k = 0; k < candidateKeys.length; k += 200) {
+        const keyBatch = candidateKeys.slice(k, k + 200);
+        const { data: existingRows } = await supabase
+          .from('contacts')
+          .select('phone_normalized')
+          .eq('account_id', accountId)
+          .in('phone_normalized', keyBatch);
+        for (const r of existingRows ?? []) {
+          const norm = (r as { phone_normalized: string | null }).phone_normalized;
+          if (norm) existing.add(norm);
+        }
+      }
 
       const toInsert = unique.filter((row) => {
         if (existing.has(normalizeKey(row.phone))) {

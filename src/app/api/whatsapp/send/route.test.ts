@@ -19,6 +19,7 @@ let contactRow: Record<string, unknown> | null = null
 // just the id, so the mock must model insert-then-select-by-id.
 let createdConversation: Record<string, unknown> | null = null
 
+let callerRole = 'agent'
 const CONTACT = {
   id: 'contact-1',
   account_id: 'acct-1',
@@ -35,7 +36,9 @@ function makeSupabaseMock() {
     const selectResult = () => {
       switch (table) {
         case 'profiles':
-          return { data: { account_id: 'acct-1' }, error: null }
+          return { data: { account_id: 'acct-1', account_role: callerRole }, error: null }
+        case 'accounts':
+          return { data: { id: 'acct-1', name: 'Test Workspace' }, error: null }
         case 'contacts':
           return { data: contactRow, error: null }
         case 'conversations':
@@ -102,6 +105,7 @@ function makeSupabaseMock() {
     })
     b.single = vi.fn(terminal)
     b.maybeSingle = vi.fn(terminal)
+    b.rpc = vi.fn(async () => ({ data: null, error: { message: 'not mocked' } }))
     b.then = (resolve: (v: unknown) => unknown) =>
       resolve(didInsert ? insertResult() : selectResult())
     return b
@@ -114,6 +118,7 @@ function makeSupabaseMock() {
         error: null,
       })),
     },
+    rpc: vi.fn(async () => ({ data: null, error: { message: 'not mocked' } })),
     from: vi.fn((table: string) => builder(table)),
   }
 }
@@ -174,6 +179,7 @@ function postContactTemplate(overrides: Record<string, unknown> = {}) {
 
 describe('POST /api/whatsapp/send — contact_id template path', () => {
   beforeEach(() => {
+    callerRole = 'agent'
     conversationInserts.length = 0
     messageInserts.length = 0
     existingConversation = null
@@ -257,5 +263,12 @@ describe('POST /api/whatsapp/send — contact_id template path', () => {
       }),
     )
     expect(res.status).toBe(400)
+  })
+
+  it('403s when a viewer attempts to send a WhatsApp message', async () => {
+    callerRole = 'viewer'
+    const res = await postContactTemplate()
+    expect(res.status).toBe(403)
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
   })
 })
